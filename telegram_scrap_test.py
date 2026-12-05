@@ -54,6 +54,15 @@ CHANNEL_URLS = [
     "d_ticker",    # 딘스티커
 ]
 
+# 과거 글이 일괄 재게시된 채널: 해당 ID 이하 메시지는 수집에서 제외합니다.
+# - aethersemiconductor: 2026-11-05 ~ 11-06 에 (구)채널의 2023.05 ~ 2026.11 글 약 2.6만 건이
+#   새 채널로 재업로드되어(ID 3 ~ 26656), 텔레그램 상 게시일이 전부 11/5 · 11/6 으로 찍혀 있습니다.
+#   (원래 작성일은 본문 첫 줄의 "🗓 YYYY.MM.DD 원문" / "↪️ ... 에서 전달 · YYYY.MM.DD" 로만 남아 있음)
+#   새 채널의 실제 첫 게시글은 ID 26657(채널 이전 공지) 입니다.
+REPOST_MAX_IDS = {
+    "aethersemiconductor": 26656,
+}
+
 OUTPUT_DIR = 'data'
 
 
@@ -83,8 +92,15 @@ def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str
         logger.info(f"✅ 채널 '{channel.title}'에 성공적으로 연결되었습니다.")
         logger.info(f"🔍 {target_date_str} 일자의 메시지를 검색합니다...")
 
-        # 채널의 메시지를 최신순으로 가져옵니다.
-        for message in client.iter_messages(channel):
+        # 타겟 일자 다음날 00:00(UTC)을 offset_date 로 지정하면 서버가 그 시각 이전 메시지부터 반환하므로,
+        # 최신 메시지부터 타겟 일자까지 전부 순회하지 않고 타겟 일자로 바로 이동합니다.
+        next_day_start = dt.datetime.combine(
+            target_date + dt.timedelta(days=1), dt.time.min, tzinfo=dt.timezone.utc
+        )
+        # 일괄 재게시된 과거 글(해당 ID 이하)은 제외합니다. (min_id 이하에 도달하면 순회 종료)
+        min_id = REPOST_MAX_IDS.get(channel_url, 0)
+
+        for message in client.iter_messages(channel, offset_date=next_day_start, min_id=min_id):
             # Message 타입 체크(isinstance)를 제거하고 속성 존재 여부로 확인
             if hasattr(message, 'date') and message.date and not getattr(message, 'action', None):
                 # 메시지 날짜를 UTC 기준으로 사용
