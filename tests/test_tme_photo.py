@@ -181,19 +181,81 @@ def test_fetch_returns_empty_after_two_failures(error, sleeps, caplog):
 
 
 def test_fetch_warns_when_fewer_photos_than_expected(sleeps, caplog):
-    fake_urlopen, _ = fake_urlopen_factory([read_fixture('tme_embed_single_photo.html')])
+    # 55377 은 기본 페이지에도, 사진 한 장 페이지에도 없음
+    fake_urlopen, calls = fake_urlopen_factory([read_fixture('tme_embed_single_photo.html'),
+                                                read_fixture('tme_embed_link_preview.html')])
 
     urls = tme_photo.fetch_photo_urls('bumgore', 55376, [55376, 55377], urlopen=fake_urlopen, sleep=sleeps.append)
 
     assert len(urls) == 1
+    assert calls[1][0] == 'https://t.me/bumgore/55377?embed=1&mode=tme&single=1'
     assert '사진 주소 일부만 수집' in caplog.text
     assert '1/2장' in caplog.text
 
 
 def test_fetch_photo_less_page_returns_empty_with_warning(sleeps, caplog):
-    fake_urlopen, _ = fake_urlopen_factory([read_fixture('tme_embed_link_preview.html')])
+    fake_urlopen, calls = fake_urlopen_factory([read_fixture('tme_embed_link_preview.html'),
+                                                read_fixture('tme_embed_link_preview.html')])
 
     urls = tme_photo.fetch_photo_urls('aethersemiconductor', 27421, urlopen=fake_urlopen, sleep=sleeps.append)
 
     assert urls == []
+    assert len(calls) == 2  # 기본 페이지 + 사진 한 장 페이지
     assert '0/1장' in caplog.text
+
+
+# --- 사진 한 장 페이지로 다시 찾기 ---
+
+def test_parse_orphan_album_page_has_no_photo():
+    """앨범의 다른 메시지가 지워져 혼자 남은 사진은 기본 페이지에 빈 앨범 틀만 나옵니다."""
+    assert tme_photo.parse_photo_urls(read_fixture('tme_embed_orphan_album.html')) == []
+
+
+def test_fetch_orphan_album_photo_from_single_page(sleeps, caplog):
+    fake_urlopen, calls = fake_urlopen_factory([read_fixture('tme_embed_orphan_album.html'),
+                                                read_fixture('tme_embed_orphan_single.html')])
+
+    urls = tme_photo.fetch_photo_urls('bumgore', 55327, urlopen=fake_urlopen, sleep=sleeps.append)
+
+    assert len(urls) == 1 and urls[0].startswith('https://cdn5.telesco.pe/file/')
+    assert [c[0] for c in calls] == ['https://t.me/bumgore/55327?embed=1&mode=tme',
+                                     'https://t.me/bumgore/55327?embed=1&mode=tme&single=1']
+    assert sleeps == [tme_photo.REQUEST_INTERVAL, tme_photo.REQUEST_INTERVAL]
+    assert '일부만 수집' not in caplog.text
+
+
+def test_fetch_album_complete_makes_no_extra_request(sleeps):
+    fake_urlopen, calls = fake_urlopen_factory([read_fixture('tme_embed_album.html')])
+
+    tme_photo.fetch_photo_urls('aethersemiconductor', 27423, ALBUM_IDS, urlopen=fake_urlopen, sleep=sleeps.append)
+
+    assert len(calls) == 1
+
+
+def test_fetch_retries_only_missing_album_photos(sleeps):
+    """앨범 6장 중 5장만 기본 페이지에 있으면, 빠진 1장만 사진 한 장 페이지로 요청합니다."""
+    page = read_fixture('tme_embed_album.html')
+    blocks = page.split('</a>')
+    page_without_27425 = '</a>'.join(b for b in blocks if '/27425?single' not in b)
+    single_27425 = [b for b in blocks if '/27425?single' in b][0] + '</a>'
+    fake_urlopen, calls = fake_urlopen_factory([page_without_27425, single_27425])
+
+    urls = tme_photo.fetch_photo_urls('aethersemiconductor', 27423, ALBUM_IDS,
+                                      urlopen=fake_urlopen, sleep=sleeps.append)
+
+    assert [u[-12:] for u in urls] == ALBUM_URL_TAILS
+    assert calls[1][0] == 'https://t.me/aethersemiconductor/27425?embed=1&mode=tme&single=1'
+
+
+def test_fetch_single_page_failure_keeps_found_photos(sleeps, caplog):
+    page = read_fixture('tme_embed_album.html')
+    page_without_27425 = '</a>'.join(b for b in page.split('</a>') if '/27425?single' not in b)
+    error = urllib.error.URLError('down')
+    fake_urlopen, calls = fake_urlopen_factory([page_without_27425, error, error])
+
+    urls = tme_photo.fetch_photo_urls('aethersemiconductor', 27423, ALBUM_IDS,
+                                      urlopen=fake_urlopen, sleep=sleeps.append)
+
+    assert len(urls) == 5
+    assert len(calls) == 3
+    assert '5/6장' in caplog.text
