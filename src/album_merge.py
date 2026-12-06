@@ -113,3 +113,29 @@ def build_entry(group, channel_url: str, photo_urls: list = None) -> dict:
         'message_ids': [message.id for message in group],
         'photo_urls': list(photo_urls or []),
     }
+
+
+def build_entries(groups, channel_url: str, fetch_photo_urls=None) -> tuple:
+    """
+    묶음마다 항목을 만들고, 사진이 든 묶음은 fetch_photo_urls 로 사진 주소를 채웁니다.
+
+    :param groups: group_messages (+ filter_groups_by_date) 결과
+    :param channel_url: 채널 주소
+    :param fetch_photo_urls: callable(channel_url, first_message_id, photo_message_ids) -> list.
+                             None 이면 사진 주소를 수집하지 않고 photo_urls 는 빈 리스트입니다.
+    :return: (entries, stats). stats = {'photo_posts': 사진 게시글 수,
+                                        'photo_url_missing': 주소를 사진 수만큼 얻지 못한 게시글 수}
+    """
+    entries = []
+    stats = {'photo_posts': 0, 'photo_url_missing': 0}
+    for group in groups:
+        photo_ids = photo_message_ids(group)
+        photo_urls = []
+        if photo_ids:
+            stats['photo_posts'] += 1
+            if fetch_photo_urls is not None:
+                photo_urls = fetch_photo_urls(channel_url, group[0].id, photo_ids)
+                if len(photo_urls) < len(photo_ids):
+                    stats['photo_url_missing'] += 1
+        entries.append(build_entry(group, channel_url, photo_urls))
+    return entries, stats

@@ -15,6 +15,8 @@ pjt_home_path = os.path.abspath(pjt_home_path)
 site.addsitedir(pjt_home_path)
 
 from src.gcs_upload_json import upload_local_file_to_gcs
+from src.album_merge import group_messages, filter_groups_by_date, build_entries
+from src.tme_photo import fetch_photo_urls
 
 # 로깅 설정
 logger = logging.getLogger(__file__)
@@ -24,21 +26,22 @@ stream_log = logging.StreamHandler(sys.stdout)
 stream_log.setFormatter(formatter)
 logger.addHandler(stream_log)
 
-# -----------------------------------------------------------
-# 설정 파일 (config.json) 에서 API 정보 로드
-# -----------------------------------------------------------
-try:
-    with open(f'{pjt_home_path}/config.json', 'r') as f:
-        config = json.load(f)
-    API_ID = config['tele_api_id']
-    API_HASH = config['tele_api_hash']
-    PHONE_NUMBER = config['tele_pn']
-except FileNotFoundError:
-    logger.error("❌ 'config.json' 파일을 찾을 수 없습니다. API 정보를 담은 설정 파일을 생성해주세요.")
-    exit()
-except KeyError as e:
-    logger.error(f"❌ 'config.json' 파일에 필요한 키({e})가 없습니다.")
-    exit()
+def load_config():
+    """
+    설정 파일 (config.json) 에서 API 정보를 읽습니다. 파일이나 키가 없으면 종료합니다.
+
+    :return: (api_id, api_hash, phone_number)
+    """
+    try:
+        with open(f'{pjt_home_path}/config.json', 'r') as f:
+            config = json.load(f)
+        return config['tele_api_id'], config['tele_api_hash'], config['tele_pn']
+    except FileNotFoundError:
+        logger.error("❌ 'config.json' 파일을 찾을 수 없습니다. API 정보를 담은 설정 파일을 생성해주세요.")
+        sys.exit(1)
+    except KeyError as e:
+        logger.error(f"❌ 'config.json' 파일에 필요한 키({e})가 없습니다.")
+        sys.exit(1)
 
 
 # 수집할 채널 주소 및 출력 디렉토리 설정
@@ -63,12 +66,26 @@ REPOST_MAX_IDS = {
     "aethersemiconductor": 26656,
 }
 
+# 채널별 수집 시작일(YYYYMMDD): 이 날짜 이전 일자는 해당 채널 수집을 건너뛰어 기존 파일을 보존합니다.
+# - aethersemiconductor: 20261106 파일에는 재게시분 8,174건이 들어 있고, tech_news_search 가 이 파일에서
+#   원래 게시일을 복원해 색인합니다. 현재 코드(REPOST_MAX_IDS)로 다시 수집하면 재게시분이 빠진 채
+#   덮어써지므로, 20261107 부터만 수집합니다.
+CHANNEL_START_DATES = {
+    "aethersemiconductor": "20261107",
+}
+
+# 자정(UTC)에 걸친 앨범을 놓치지 않도록 조회 구간을 앞뒤로 넓히는 여유 시간
+QUERY_MARGIN = dt.timedelta(seconds=60)
+
 OUTPUT_DIR = 'data'
 
 
-def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str):
+def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str, collect_photo_urls=True):
     """
-    특정 텔레그램 채널에서 특정 일자의 메시지를 가져와 리스트로 반환합니다.
+    특정 텔레그램 채널에서 특정 일자의 게시글을 가져와 항목 리스트로 반환합니다.
+
+    앨범(사진 여러 장짜리 게시글)의 메시지들은 한 항목으로 합치고, 첫 메시지 날짜의 일자에 넣습니다.
+    collect_photo_urls 가 True 면 사진이 든 항목의 이미지 주소를 photo_urls 에 채웁니다.
     """
     # 타겟 일자를 datetime.date 객체로 변환
     try:
@@ -84,7 +101,7 @@ def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str
     logger.info("⏳ 텔레그램 클라이언트 시작 중...")
     client.start(phone=phone)
 
-    messages_data = []
+    entries = []
 
     try:
         # 채널 엔티티(정보) 가져오기
@@ -92,72 +109,51 @@ def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str
         logger.info(f"✅ 채널 '{channel.title}'에 성공적으로 연결되었습니다.")
         logger.info(f"🔍 {target_date_str} 일자의 메시지를 검색합니다...")
 
-        # 타겟 일자 다음날 00:00(UTC)을 offset_date 로 지정하면 서버가 그 시각 이전 메시지부터 반환하므로,
+        # 조회 구간: [타겟 일자 00:00 - 여유, 다음날 00:00 + 여유) (UTC)
+        # 다음날 00:00(+여유)을 offset_date 로 지정하면 서버가 그 시각 이전 메시지부터 반환하므로,
         # 최신 메시지부터 타겟 일자까지 전부 순회하지 않고 타겟 일자로 바로 이동합니다.
-        next_day_start = dt.datetime.combine(
-            target_date + dt.timedelta(days=1), dt.time.min, tzinfo=dt.timezone.utc
-        )
+        day_start = dt.datetime.combine(target_date, dt.time.min, tzinfo=dt.timezone.utc)
+        next_day_start = day_start + dt.timedelta(days=1)
         # 일괄 재게시된 과거 글(해당 ID 이하)은 제외합니다. (min_id 이하에 도달하면 순회 종료)
         min_id = REPOST_MAX_IDS.get(channel_url, 0)
 
-        for message in client.iter_messages(channel, offset_date=next_day_start, min_id=min_id):
+        messages = []
+        for message in client.iter_messages(channel, offset_date=next_day_start + QUERY_MARGIN, min_id=min_id):
             # Message 타입 체크(isinstance)를 제거하고 속성 존재 여부로 확인
-            if hasattr(message, 'date') and message.date and not getattr(message, 'action', None):
-                # 메시지 날짜를 UTC 기준으로 사용
-                msg_utc = message.date
-                msg_date = msg_utc.date()
+            if not (hasattr(message, 'date') and message.date) or getattr(message, 'action', None):
+                continue
+            # 순회 중인 메시지가 조회 구간보다 과거로 넘어가면 탐색 종료 (최적화)
+            if message.date < day_start - QUERY_MARGIN:
+                logger.info("🏁 타겟 날짜 이전의 메시지에 도달하여 탐색을 종료합니다.")
+                break
+            messages.append(message)
 
-                # 타겟 날짜와 일치하는 경우 데이터 저장
-                if msg_date == target_date:
-                    has_media = False
-                    media_type = None
+        # 앨범 메시지를 묶고, 첫 메시지 날짜가 타겟 일자인 묶음만 남긴 뒤 항목으로 만듭니다.
+        groups = filter_groups_by_date(group_messages(messages), target_date)
+        entries, stats = build_entries(
+            groups, channel_url, fetch_photo_urls=fetch_photo_urls if collect_photo_urls else None
+        )
 
-                    # 메시지에 미디어 객체가 존재하는지 확인
-                    if getattr(message, 'media', None):
-                        has_media = True
-                        # 미디어의 구체적인 타입 분류
-                        # 1. 가장 먼저 웹페이지 링크(미리보기)인지 확인
-                        if getattr(message, 'web_preview', None):
-                            media_type = 'web link'
-                        # 2. 실제 업로드된 사진인 경우
-                        elif getattr(message, 'photo', None):
-                            media_type = 'photo'
-                        # 3. 동영상인 경우
-                        elif getattr(message, 'video', None):
-                            media_type = 'video'
-                        # 4. 일반 파일/문서인 경우
-                        elif getattr(message, 'document', None):
-                            media_type = 'document'
-                        # 5. 기타 미디어
-                        else:
-                            media_type = 'other media'
+        for entry in entries:
+            extra = f" (메시지 {len(entry['message_ids'])}건 병합)" if len(entry['message_ids']) > 1 else ""
+            photos = f" 사진 {len(entry['photo_urls'])}장" if entry['photo_urls'] else ""
+            logger.info(f"  -> 게시글 발견: [ID: {entry['id']}] {entry['date'][11:19]}{extra}{photos}")
 
-                    msg_dict = {
-                        'id': message.id,
-                        'date': msg_utc.isoformat(),
-                        'text': message.message or "",
-                        'views': message.views,
-                        'forwards': message.forwards,
-                        'url': f"https://t.me/{channel_url}/{message.id}",
-                        'has_media': has_media,
-                        'media_type': media_type,
-                    }
-
-                    messages_data.append(msg_dict)
-                    logger.info(f"  -> 메시지 발견: [ID: {message.id}] {msg_utc.strftime('%H:%M:%S')}")
-
-                # 순회 중인 메시지의 날짜가 타겟 날짜보다 과거로 넘어가면 탐색 종료 (최적화)
-                elif msg_date < target_date:
-                    logger.info("🏁 타겟 날짜 이전의 메시지에 도달하여 탐색을 종료합니다.")
-                    break
+        if stats['photo_posts']:
+            if collect_photo_urls:
+                logger.info(f"🖼️ 사진 게시글 {stats['photo_posts']}건 중 주소 미수집 {stats['photo_url_missing']}건")
+            else:
+                logger.info(f"🖼️ 사진 게시글 {stats['photo_posts']}건 (사진 주소 수집 꺼짐)")
 
     except Exception as e:
         logger.error(f"❌ 오류가 발생했습니다: {e}")
+        # 일부만 읽은 결과로 기존 파일을 덮어쓰지 않도록 저장하지 않습니다.
+        entries = []
     finally:
         # 클라이언트 연결 종료
         client.disconnect()
 
-    return messages_data
+    return entries
 
 
 def save_to_json(data, filename):
@@ -180,12 +176,13 @@ def save_to_json(data, filename):
         return False
 
 
-def main(target_date_str: str = None, upload_gcs: bool = True):
+def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_urls: bool = True):
     """
     지정된 일자의 텔레그램 채널 메시지를 수집하고 GCS에 업로드합니다.
 
     :param target_date_str: 타겟 일자 (YYYYMMDD 형식, 기본값: 오늘 날짜)
     :param upload_gcs: GCS 업로드 수행 여부 (기본값: True)
+    :param collect_photo_urls: 사진 이미지 주소 수집 여부 (기본값: True)
     """
     if target_date_str is None:
         target_date_str = dt.datetime.now().strftime("%Y%m%d")
@@ -197,17 +194,26 @@ def main(target_date_str: str = None, upload_gcs: bool = True):
         logger.error(f"❌ 날짜 형식이 잘못되었습니다: '{target_date_str}'. YYYYMMDD 형식으로 입력해주세요. (예: 20260724)")
         sys.exit(1)
 
-    logger.info(f"📅 대상 수집 일자: {target_date_str} (GCS 업로드: {'활성화' if upload_gcs else '비활성화'})")
+    logger.info(f"📅 대상 수집 일자: {target_date_str} (GCS 업로드: {'활성화' if upload_gcs else '비활성화'}, "
+                f"사진 주소 수집: {'활성화' if collect_photo_urls else '비활성화'})")
+
+    api_id, api_hash, phone_number = load_config()
 
     for channel_url in CHANNEL_URLS:
+        start_date_str = CHANNEL_START_DATES.get(channel_url)
+        if start_date_str and target_date_str < start_date_str:
+            logger.info(f"⏭️ {channel_url} 채널은 {start_date_str} 부터 수집합니다. {target_date_str} 일자는 건너뜁니다.")
+            continue
+
         logger.info(f"\n===== {channel_url} 채널 수집 시작 =====")
         # 메시지 수집
         scraped_messages = fetch_messages_by_date(
-            api_id=API_ID,
-            api_hash=API_HASH,
-            phone=PHONE_NUMBER,
+            api_id=api_id,
+            api_hash=api_hash,
+            phone=phone_number,
             channel_url=channel_url,
-            target_date_str=target_date_str
+            target_date_str=target_date_str,
+            collect_photo_urls=collect_photo_urls,
         )
 
         # JSON 저장 및 GCS 업로드
@@ -250,6 +256,12 @@ if __name__ == "__main__":
             default=True,
             help="GCS 업로드 여부 (--upload-gcs / --no-upload-gcs, 기본값: True)"
         )
+        parser.add_argument(
+            "--photo-urls",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="사진 이미지 주소 수집 여부 (--photo-urls / --no-photo-urls, 기본값: True)"
+        )
     except AttributeError:
         parser.add_argument(
             "--upload-gcs",
@@ -264,10 +276,23 @@ if __name__ == "__main__":
             action="store_false",
             help="GCS 업로드 비활성화"
         )
+        parser.add_argument(
+            "--photo-urls",
+            dest="photo_urls",
+            action="store_true",
+            default=True,
+            help="사진 이미지 주소 수집 활성화 (기본값: True)"
+        )
+        parser.add_argument(
+            "--no-photo-urls",
+            dest="photo_urls",
+            action="store_false",
+            help="사진 이미지 주소 수집 비활성화 (앨범 병합은 수행)"
+        )
     args = parser.parse_args()
 
     # 인자 우선순위: --date/-d -> positional_date -> 오늘 날짜
     target_date_str = args.date or args.positional_date or dt.datetime.now().strftime("%Y%m%d")
 
-    main(target_date_str=target_date_str, upload_gcs=args.upload_gcs)
+    main(target_date_str=target_date_str, upload_gcs=args.upload_gcs, collect_photo_urls=args.photo_urls)
 

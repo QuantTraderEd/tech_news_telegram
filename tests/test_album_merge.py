@@ -234,3 +234,49 @@ def test_build_entry_copies_photo_urls():
     photo_urls.append('x')
 
     assert entry['photo_urls'] == ['u']
+
+
+# --- build_entries ---
+
+def test_build_entries_fetches_only_photo_groups():
+    calls = []
+
+    def fake_fetch(channel_url, first_id, photo_ids):
+        calls.append((channel_url, first_id, photo_ids))
+        return [f'u{i}' for i in photo_ids]
+
+    groups = album_merge.group_messages(
+        album_27423() + [make_message(27430, text='텍스트'), make_message(27431, kind='web link')]
+    )
+
+    entries, stats = album_merge.build_entries(groups, CHANNEL, fake_fetch)
+
+    assert calls == [(CHANNEL, 27423, [27423, 27424, 27425, 27426, 27427, 27428])]
+    assert [e['id'] for e in entries] == [27431, 27430, 27423]
+    assert entries[2]['photo_urls'] == [f'u{i}' for i in range(27423, 27429)]
+    assert entries[0]['photo_urls'] == [] and entries[1]['photo_urls'] == []
+    assert stats == {'photo_posts': 1, 'photo_url_missing': 0}
+
+
+def test_build_entries_counts_missing_urls():
+    groups = album_merge.group_messages([
+        make_message(1, kind='photo'),                                                   # 실패: 0/1
+        make_message(2, kind='photo', grouped_id=9), make_message(3, kind='photo', grouped_id=9),  # 일부: 1/2
+        make_message(4, kind='photo'),                                                   # 성공: 1/1
+    ])
+    results = {1: [], 2: ['u2'], 4: ['u4']}
+
+    entries, stats = album_merge.build_entries(groups, CHANNEL, lambda ch, first_id, ids: results[first_id])
+
+    assert {e['id']: e['photo_urls'] for e in entries} == {4: ['u4'], 2: ['u2'], 1: []}
+    assert stats == {'photo_posts': 3, 'photo_url_missing': 2}
+
+
+def test_build_entries_without_fetcher_keeps_photo_urls_empty():
+    groups = album_merge.group_messages(album_27423())
+
+    entries, stats = album_merge.build_entries(groups, CHANNEL, None)
+
+    assert entries[0]['photo_urls'] == []
+    assert entries[0]['message_ids'] == [27423, 27424, 27425, 27426, 27427, 27428]
+    assert stats == {'photo_posts': 1, 'photo_url_missing': 0}
