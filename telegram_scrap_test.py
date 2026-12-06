@@ -169,7 +169,7 @@ def save_to_json(data, filename):
         with open(filename, 'w', encoding='utf-8') as f:
             # ensure_ascii=False 를 통해 한글 깨짐 방지
             json.dump(data, f, ensure_ascii=False, indent=4)
-        logger.info(f"💾 총 {len(data)}개의 메시지가 '{filename}'에 성공적으로 저장되었습니다.")
+        logger.info(f"💾 총 {len(data)}개의 게시글이 '{filename}'에 성공적으로 저장되었습니다.")
         return True
     except Exception as e:
         logger.error(f"❌ 파일 저장 중 오류가 발생했습니다: {e}")
