@@ -6,3 +6,6 @@ data
 .DS_Store
 config.json
 *.session
+
+# Documentation
+doc/DEV_PLAN_ALBUM_MERGE_PHOTO_URLS_20261206.md
