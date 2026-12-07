@@ -47,14 +47,19 @@ def load_config():
 # 수집할 채널 주소 및 출력 디렉토리 설정
 CHANNEL_URLS = [
     "Samsung_Global_AI_SW",
-    "samsungpe",
-    "ss_global_aerospace",
+    "samsungpe",    # 삼성 일본 주식
+    "ss_global_aerospace",  # 삼성 우주항공
+    "s_esthermobility",    # 삼성 자동차/모빌리티
     "growth_semi",
     # "aetherjapanresearch",    # 채널 종료
-    "aethersemiconductor",
-    "bumgore",    # 시장이야기 by 제이슨
-    "bornlupin",
+    "aethersemiconductor",  # 애테르반도체
+    "bumgore",     # 시장이야기 by 제이슨
+    "bornlupin",   # 루팡
     "d_ticker",    # 딘스티커
+    "cahier_de_market",    # 카이에 de market
+    "kkontemp",    # KK Kontemporaries
+    "one_going",   # 요약하는 고잉
+    "Badonions",   # 나쁜양파 
 ]
 
 # 과거 글이 일괄 재게시된 채널: 해당 ID 이하 메시지는 수집에서 제외합니다.
