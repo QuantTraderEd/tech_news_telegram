@@ -9,3 +9,6 @@ config.json
 
 # Documentation
 doc/DEV_PLAN_ALBUM_MERGE_PHOTO_URLS_20261206.md
+
+# Backups
+backups/
