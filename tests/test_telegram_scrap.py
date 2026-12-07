@@ -116,6 +116,15 @@ def test_fetch_uses_repost_min_id(fake_client, fake_photo_fetch):
     assert fake_client.iter_calls[0]['min_id'] == scrap.REPOST_MAX_IDS['aethersemiconductor']
 
 
+def test_fetch_include_reposts_ignores_repost_min_id(fake_client, fake_photo_fetch):
+    fake_client.messages = [make_message(26656, '2026-11-06T01:00:00'), make_message(26657, '2026-11-06T02:00:00')]
+
+    entries = scrap.fetch_messages_by_date(1, 'hash', 'pn', 'aethersemiconductor', '20261106', include_reposts=True)
+
+    assert [e['id'] for e in entries] == [26657, 26656]
+    assert fake_client.iter_calls[0]['min_id'] == 0
+
+
 def test_fetch_without_photo_urls_still_merges(fake_client, fake_photo_fetch):
     fake_client.messages = [make_message(1, '2026-12-03T01:00:00', grouped_id=5, photo=True),
                             make_message(2, '2026-12-03T01:00:01', grouped_id=5, photo=True, text='')]
@@ -172,3 +181,75 @@ def test_main_collects_channel_from_start_date(main_mocks):
 
 def test_aethersemiconductor_start_date_protects_archive_file():
     assert scrap.CHANNEL_START_DATES['aethersemiconductor'] == '20261107'
+
+
+# --- main: 채널 지정 · 재게시분 포함(일회성) 옵션 ---
+
+def test_main_default_does_not_include_reposts(main_mocks):
+    fetch, _, _ = main_mocks
+
+    scrap.main('20261107', upload_gcs=False)
+
+    assert all(c.kwargs['include_reposts'] is False for c in fetch.call_args_list)
+
+
+def test_main_collects_only_given_channels(main_mocks):
+    fetch, save, _ = main_mocks
+
+    scrap.main('20261107', upload_gcs=False, channels=['bumgore', 'growth_semi'])
+
+    assert fetched_channels(fetch) == ['growth_semi', 'bumgore']  # CHANNEL_URLS 순서
+    assert [os.path.basename(c.args[1]) for c in save.call_args_list] == [
+        'telegram_growth_semi_20261107.json', 'telegram_bumgore_20261107.json']
+
+
+def test_main_given_channel_still_respects_start_date(main_mocks):
+    fetch, save, upload = main_mocks
+
+    scrap.main('20261106', channels=['aethersemiconductor'])
+
+    fetch.assert_not_called()
+    save.assert_not_called()
+    upload.assert_not_called()
+
+
+def test_main_include_reposts_collects_archive_day(main_mocks):
+    fetch, save, upload = main_mocks
+
+    scrap.main('20261106', upload_gcs=True, channels=['aethersemiconductor'], include_reposts=True)
+
+    assert fetched_channels(fetch) == ['aethersemiconductor']
+    assert fetch.call_args.kwargs['include_reposts'] is True
+    assert save.call_args.args[1] == os.path.join(
+        scrap.OUTPUT_DIR, '20261106', 'telegram_aethersemiconductor_20261106.json')
+    upload.assert_called_once()
+
+
+def test_main_include_reposts_requires_channels(main_mocks):
+    fetch, save, _ = main_mocks
+
+    with pytest.raises(SystemExit):
+        scrap.main('20261106', include_reposts=True)
+
+    fetch.assert_not_called()
+    save.assert_not_called()
+
+
+def test_main_rejects_unknown_channel(main_mocks):
+    fetch, _, _ = main_mocks
+
+    with pytest.raises(SystemExit):
+        scrap.main('20261107', channels=['aetherjapanresearch'])
+
+    fetch.assert_not_called()
+
+
+def test_main_empty_result_does_not_overwrite_file(main_mocks):
+    """수집 실패(빈 결과)면 기존 파일을 덮어쓰지 않습니다."""
+    fetch, save, upload = main_mocks
+    fetch.return_value = []
+
+    scrap.main('20261106', channels=['aethersemiconductor'], include_reposts=True)
+
+    save.assert_not_called()
+    upload.assert_not_called()

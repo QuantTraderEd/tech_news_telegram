@@ -70,6 +70,9 @@ REPOST_MAX_IDS = {
 # - aethersemiconductor: 20261106 파일에는 재게시분 8,174건이 들어 있고, tech_news_search 가 이 파일에서
 #   원래 게시일을 복원해 색인합니다. 현재 코드(REPOST_MAX_IDS)로 다시 수집하면 재게시분이 빠진 채
 #   덮어써지므로, 20261107 부터만 수집합니다.
+#   재게시분까지 새 형식(앨범 병합)으로 다시 받으려면 일회성 옵션을 씁니다:
+#     python telegram_scrap_test.py 20261106 --channels aethersemiconductor --include-reposts
+#   (2026-12-07 확인: 이렇게 받은 파일로도 tech_news_search 날짜 복원 결과 6,404건이 기존과 같음)
 CHANNEL_START_DATES = {
     "aethersemiconductor": "20261107",
 }
@@ -80,12 +83,14 @@ QUERY_MARGIN = dt.timedelta(seconds=60)
 OUTPUT_DIR = 'data'
 
 
-def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str, collect_photo_urls=True):
+def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str, collect_photo_urls=True,
+                           include_reposts=False):
     """
     특정 텔레그램 채널에서 특정 일자의 게시글을 가져와 항목 리스트로 반환합니다.
 
     앨범(사진 여러 장짜리 게시글)의 메시지들은 한 항목으로 합치고, 첫 메시지 날짜의 일자에 넣습니다.
     collect_photo_urls 가 True 면 사진이 든 항목의 이미지 주소를 photo_urls 에 채웁니다.
+    include_reposts 가 True 면 REPOST_MAX_IDS 로 제외하던 일괄 재게시분도 수집합니다.
     """
     # 타겟 일자를 datetime.date 객체로 변환
     try:
@@ -115,7 +120,7 @@ def fetch_messages_by_date(api_id, api_hash, phone, channel_url, target_date_str
         day_start = dt.datetime.combine(target_date, dt.time.min, tzinfo=dt.timezone.utc)
         next_day_start = day_start + dt.timedelta(days=1)
         # 일괄 재게시된 과거 글(해당 ID 이하)은 제외합니다. (min_id 이하에 도달하면 순회 종료)
-        min_id = REPOST_MAX_IDS.get(channel_url, 0)
+        min_id = 0 if include_reposts else REPOST_MAX_IDS.get(channel_url, 0)
 
         messages = []
         for message in client.iter_messages(channel, offset_date=next_day_start + QUERY_MARGIN, min_id=min_id):
@@ -176,13 +181,17 @@ def save_to_json(data, filename):
         return False
 
 
-def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_urls: bool = True):
+def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_urls: bool = True,
+         channels: list = None, include_reposts: bool = False):
     """
     지정된 일자의 텔레그램 채널 메시지를 수집하고 GCS에 업로드합니다.
 
     :param target_date_str: 타겟 일자 (YYYYMMDD 형식, 기본값: 오늘 날짜)
     :param upload_gcs: GCS 업로드 수행 여부 (기본값: True)
     :param collect_photo_urls: 사진 이미지 주소 수집 여부 (기본값: True)
+    :param channels: 수집할 채널 목록 (기본값: None → CHANNEL_URLS 전체)
+    :param include_reposts: 일회성 옵션. 채널별 수집 시작일(CHANNEL_START_DATES)과 재게시분 제외(REPOST_MAX_IDS)를
+                            무시하고 재게시분까지 수집합니다. 실수로 전체 채널에 쓰지 않도록 channels 지정이 필요합니다.
     """
     if target_date_str is None:
         target_date_str = dt.datetime.now().strftime("%Y%m%d")
@@ -194,14 +203,28 @@ def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_url
         logger.error(f"❌ 날짜 형식이 잘못되었습니다: '{target_date_str}'. YYYYMMDD 형식으로 입력해주세요. (예: 20260724)")
         sys.exit(1)
 
+    if channels:
+        unknown = [c for c in channels if c not in CHANNEL_URLS]
+        if unknown:
+            logger.error(f"❌ 수집 대상이 아닌 채널입니다: {unknown}. 가능한 채널: {CHANNEL_URLS}")
+            sys.exit(1)
+    if include_reposts and not channels:
+        logger.error("❌ --include-reposts 는 --channels 로 채널을 지정해야 사용할 수 있습니다.")
+        sys.exit(1)
+    target_channels = [c for c in CHANNEL_URLS if c in channels] if channels else CHANNEL_URLS
+
     logger.info(f"📅 대상 수집 일자: {target_date_str} (GCS 업로드: {'활성화' if upload_gcs else '비활성화'}, "
                 f"사진 주소 수집: {'활성화' if collect_photo_urls else '비활성화'})")
+    if channels:
+        logger.info(f"📌 지정 채널만 수집: {target_channels}")
+    if include_reposts:
+        logger.warning("⚠️ 재게시분 포함 수집: 채널별 수집 시작일과 재게시분 제외(REPOST_MAX_IDS)를 적용하지 않습니다.")
 
     api_id, api_hash, phone_number = load_config()
 
-    for channel_url in CHANNEL_URLS:
+    for channel_url in target_channels:
         start_date_str = CHANNEL_START_DATES.get(channel_url)
-        if start_date_str and target_date_str < start_date_str:
+        if start_date_str and target_date_str < start_date_str and not include_reposts:
             logger.info(f"⏭️ {channel_url} 채널은 {start_date_str} 부터 수집합니다. {target_date_str} 일자는 건너뜁니다.")
             continue
 
@@ -214,6 +237,7 @@ def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_url
             channel_url=channel_url,
             target_date_str=target_date_str,
             collect_photo_urls=collect_photo_urls,
+            include_reposts=include_reposts,
         )
 
         # JSON 저장 및 GCS 업로드
@@ -289,10 +313,24 @@ if __name__ == "__main__":
             action="store_false",
             help="사진 이미지 주소 수집 비활성화 (앨범 병합은 수행)"
         )
+    parser.add_argument(
+        "--channels",
+        nargs="+",
+        default=None,
+        metavar="CHANNEL",
+        help="지정한 채널만 수집 (예: --channels aethersemiconductor, 기본값: 전체 채널)"
+    )
+    parser.add_argument(
+        "--include-reposts",
+        action="store_true",
+        default=False,
+        help="[일회성] 채널별 수집 시작일과 재게시분 제외를 무시하고 재게시분까지 수집 (--channels 필수)"
+    )
     args = parser.parse_args()
 
     # 인자 우선순위: --date/-d -> positional_date -> 오늘 날짜
     target_date_str = args.date or args.positional_date or dt.datetime.now().strftime("%Y%m%d")
 
-    main(target_date_str=target_date_str, upload_gcs=args.upload_gcs, collect_photo_urls=args.photo_urls)
+    main(target_date_str=target_date_str, upload_gcs=args.upload_gcs, collect_photo_urls=args.photo_urls,
+         channels=args.channels, include_reposts=args.include_reposts)
 
