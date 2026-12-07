@@ -80,6 +80,12 @@ CHANNEL_START_DATES = {
 # 자정(UTC)에 걸친 앨범을 놓치지 않도록 조회 구간을 앞뒤로 넓히는 여유 시간
 QUERY_MARGIN = dt.timedelta(seconds=60)
 
+# 사진 주소(photo_urls) 수집 기본값: 임시로 끕니다. (--photo-urls 로 켤 수 있음)
+# - 공개 페이지(t.me)의 사진 주소는 CDN 임시 토큰이라 하루 안에 만료됩니다. (2026-12-07 확인: 12~13시간 지난 주소 56개 중 16개 404)
+# - 수집 시간의 대부분을 차지하므로, 사진 파일을 GCS 에 보관하는 방식(doc/DEV_PLAN_TELEGRAM_PHOTO_FILE_ARCHIVE_20261207.md)으로
+#   바꾸기 전까지 건너뜁니다. 끈 상태에서도 앨범 병합은 수행하며 photo_urls 는 빈 리스트입니다.
+COLLECT_PHOTO_URLS_DEFAULT = False
+
 OUTPUT_DIR = 'data'
 
 
@@ -181,14 +187,14 @@ def save_to_json(data, filename):
         return False
 
 
-def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_urls: bool = True,
+def main(target_date_str: str = None, upload_gcs: bool = True, collect_photo_urls: bool = COLLECT_PHOTO_URLS_DEFAULT,
          channels: list = None, include_reposts: bool = False):
     """
     지정된 일자의 텔레그램 채널 메시지를 수집하고 GCS에 업로드합니다.
 
     :param target_date_str: 타겟 일자 (YYYYMMDD 형식, 기본값: 오늘 날짜)
     :param upload_gcs: GCS 업로드 수행 여부 (기본값: True)
-    :param collect_photo_urls: 사진 이미지 주소 수집 여부 (기본값: True)
+    :param collect_photo_urls: 사진 이미지 주소 수집 여부 (기본값: COLLECT_PHOTO_URLS_DEFAULT, 현재 임시로 False)
     :param channels: 수집할 채널 목록 (기본값: None → CHANNEL_URLS 전체)
     :param include_reposts: 일회성 옵션. 채널별 수집 시작일(CHANNEL_START_DATES)과 재게시분 제외(REPOST_MAX_IDS)를
                             무시하고 재게시분까지 수집합니다. 실수로 전체 채널에 쓰지 않도록 channels 지정이 필요합니다.
@@ -283,8 +289,9 @@ if __name__ == "__main__":
         parser.add_argument(
             "--photo-urls",
             action=argparse.BooleanOptionalAction,
-            default=True,
-            help="사진 이미지 주소 수집 여부 (--photo-urls / --no-photo-urls, 기본값: True)"
+            default=COLLECT_PHOTO_URLS_DEFAULT,
+            help=f"사진 이미지 주소 수집 여부 (--photo-urls / --no-photo-urls, "
+                 f"기본값: {COLLECT_PHOTO_URLS_DEFAULT}, 주소가 하루 안에 만료돼 임시로 끔)"
         )
     except AttributeError:
         parser.add_argument(
@@ -304,8 +311,8 @@ if __name__ == "__main__":
             "--photo-urls",
             dest="photo_urls",
             action="store_true",
-            default=True,
-            help="사진 이미지 주소 수집 활성화 (기본값: True)"
+            default=COLLECT_PHOTO_URLS_DEFAULT,
+            help=f"사진 이미지 주소 수집 활성화 (기본값: {COLLECT_PHOTO_URLS_DEFAULT}, 주소가 하루 안에 만료돼 임시로 끔)"
         )
         parser.add_argument(
             "--no-photo-urls",

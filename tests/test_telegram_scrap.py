@@ -185,6 +185,16 @@ def test_aethersemiconductor_start_date_protects_archive_file():
 
 # --- main: 채널 지정 · 재게시분 포함(일회성) 옵션 ---
 
+def test_main_skips_photo_urls_by_default(main_mocks):
+    """사진 주소는 하루 안에 만료되므로 기본값으로는 수집하지 않습니다(임시)."""
+    fetch, _, _ = main_mocks
+
+    scrap.main('20261107', upload_gcs=False)
+
+    assert scrap.COLLECT_PHOTO_URLS_DEFAULT is False
+    assert all(c.kwargs['collect_photo_urls'] is False for c in fetch.call_args_list)
+
+
 def test_main_default_does_not_include_reposts(main_mocks):
     fetch, _, _ = main_mocks
 
