@@ -76,6 +76,23 @@ def test_classify_media(kind, expected):
     assert album_merge.classify_media(make_message(1, kind=kind)) == expected
 
 
+def test_classify_media_empty_link_preview_is_web_link():
+    """링크 미리보기가 비면(WebPageEmpty) Telethon web_preview 는 None 이지만 링크 글로 분류합니다.
+    실제 사례: growth_semi 1630, 1647, 1771"""
+    message = make_message(1630, kind='other media')
+    message.media = SimpleNamespace(webpage=SimpleNamespace(id=0))  # MessageMediaWebPage(webpage=WebPageEmpty)
+
+    assert message.web_preview is None
+    assert album_merge.classify_media(message) == (True, 'web link')
+
+
+def test_classify_media_other_media_without_webpage():
+    message = make_message(1, kind='other media')
+    message.media = SimpleNamespace(poll=object())  # 예: MessageMediaPoll
+
+    assert album_merge.classify_media(message) == (True, 'other media')
+
+
 # --- group_messages ---
 
 def test_group_album_and_single_messages_newest_first():

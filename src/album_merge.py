@@ -29,7 +29,9 @@ def classify_media(message) -> tuple:
     if not getattr(message, 'media', None):
         return False, None
     # 1. 가장 먼저 웹페이지 링크(미리보기)인지 확인
-    if getattr(message, 'web_preview', None):
+    #    미리보기 내용이 비어 있어도(WebPageEmpty·WebPagePending, 예: growth_semi/1630) 링크 미리보기
+    #    미디어(MessageMediaWebPage, webpage 속성 보유)이면 링크 글로 분류합니다.
+    if getattr(message, 'web_preview', None) or getattr(message.media, 'webpage', None) is not None:
         return True, 'web link'
     # 2. 실제 업로드된 사진인 경우
     if getattr(message, 'photo', None):
