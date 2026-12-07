@@ -57,9 +57,10 @@ CHANNEL_URLS = [
     "bornlupin",   # 루팡
     "d_ticker",    # 딘스티커
     "cahier_de_market",    # 카이에 de market
-    "kkontemp",    # KK Kontemporaries
+    "kkkontemp",   # KK Kontemporaries
     "one_going",   # 요약하는 고잉
-    "Badonions",   # 나쁜양파 
+    "Badonions",   # 나쁜양파
+    "valjuman",    # 지엘리서치
 ]
 
 # 과거 글이 일괄 재게시된 채널: 해당 ID 이하 메시지는 수집에서 제외합니다.
