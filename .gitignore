@@ -9,6 +9,7 @@ config.json
 
 # Documentation
 doc/DEV_PLAN_ALBUM_MERGE_PHOTO_URLS_20261206.md
+doc/DEV_PLAN_TELEGRAM_PHOTO_FILE_ARCHIVE_20261207.md
 
 # Backups
 backups/
