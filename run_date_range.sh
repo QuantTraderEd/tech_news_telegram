@@ -2,7 +2,7 @@
 
 # ==============================================================================
 # Telegram Scraping Date Range Runner Script
-# 특정 일자 구간(시작일 ~ 종료일) 동안 telegram_scrap_test.py를 순차 실행하는 스크립트
+# 특정 일자 구간(시작일 ~ 종료일) 동안 telegram_scrap_run.py를 순차 실행하는 스크립트
 # ==============================================================================
 
 # 스크립트 파일이 위치한 디렉토리로 이동
@@ -28,12 +28,12 @@ usage() {
     echo "사용법: $0 <시작일자> <종료일자> [추가옵션...]"
     echo ""
     echo "설명:"
-    echo "  지정한 시작일자부터 종료일자까지 1일씩 증가시키며 telegram_scrap_test.py를 실행합니다."
+    echo "  지정한 시작일자부터 종료일자까지 1일씩 증가시키며 telegram_scrap_run.py를 실행합니다."
     echo ""
     echo "인자:"
     echo "  시작일자        수집 시작 일자 (형식: YYYYMMDD 또는 YYYY-MM-DD, 예: 20260901)"
     echo "  종료일자        수집 종료 일자 (형식: YYYYMMDD 또는 YYYY-MM-DD, 예: 20260918)"
-    echo "  추가옵션        telegram_scrap_test.py에 전달할 추가 옵션 (예: --no-upload-gcs)"
+    echo "  추가옵션        telegram_scrap_run.py에 전달할 추가 옵션 (예: --no-upload-gcs)"
     echo ""
     echo "예시:"
     echo "  $0 20260901 20260905"
@@ -100,7 +100,7 @@ while [ "$CURRENT_DATE" -le "$END_DATE" ]; do
     echo "----------------------------------------------------------"
 
     # Python 스크립트 실행
-    if "$PYTHON_EXEC" "$SCRIPT_DIR/telegram_scrap_test.py" --date "$CURRENT_DATE" "$@"; then
+    if "$PYTHON_EXEC" "$SCRIPT_DIR/telegram_scrap_run.py" --date "$CURRENT_DATE" "$@"; then
         echo "✅ [일자: $CURRENT_DATE] 작업 완료"
         ((SUCCESS_COUNT++))
     else

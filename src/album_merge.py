@@ -21,7 +21,7 @@ TEXT_SEPARATOR = "\n\n"
 
 def classify_media(message) -> tuple:
     """
-    메시지의 미디어 유무와 유형을 분류합니다. (기존 telegram_scrap_test.py 분류 규칙과 동일)
+    메시지의 미디어 유무와 유형을 분류합니다. (앨범 병합 전 수집 스크립트의 분류 규칙과 동일)
 
     :return: (has_media, media_type). media_type 은 'web link', 'photo', 'video', 'document',
              'other media' 중 하나이며, 미디어가 없으면 (False, None).
