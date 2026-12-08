@@ -183,7 +183,7 @@ def test_build_entry_single_message_matches_previous_output(kind):
     """앨범이 아닌 메시지는 기존 수집 스크립트가 만들던 값에 새 필드 2개만 더해집니다."""
     message = make_message(26700, date='2026-11-10T01:02:03', text='본문', views=1234, forwards=5, kind=kind)
     has_media, media_type = album_merge.classify_media(message)
-    previous = {  # 변경 전 telegram_scrap_test.py 의 msg_dict
+    previous = {  # 변경 전 수집 스크립트(당시 telegram_scrap_test.py, 현 telegram_scrap_run.py)의 msg_dict
         'id': message.id,
         'date': message.date.isoformat(),
         'text': message.message or "",
