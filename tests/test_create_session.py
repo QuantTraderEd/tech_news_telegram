@@ -139,7 +139,8 @@ def test_wrapper_writes_nothing_but_session_to_stdout():
 
     assert result.returncode == 1
     assert result.stdout == ''
-    assert 'API ID' in result.stderr
+    # 오류 문구는 config.json 이 있으면 API ID 형식 오류, 없으면(컨테이너·Cloud Build) 설정 파일 없음 오류입니다.
+    assert result.stderr.startswith('❌') and 'Traceback' not in result.stderr
 
 
 def test_wrapper_refuses_terminal_stdout():
