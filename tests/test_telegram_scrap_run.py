@@ -14,6 +14,8 @@ site.addsitedir(pjt_home_path)
 
 import telegram_scrap_run as scrap
 from src.telegram_session import TelegramConfig, TelegramSetupError
+from fake_gcs import FakeBucket
+from google.api_core.exceptions import ServiceUnavailable
 
 # 단위테스트 실행 커멘드 (텔레그램·GCS·t.me 접속 없음, config.json 불필요)
 # pytest -vs tests/test_telegram_scrap_run.py
@@ -195,7 +197,8 @@ def test_resolve_target_dates_rejects_bad_input(date_str, recent_days):
 # --- main: 공통 대역 ---
 
 @pytest.fixture
-def runner(mocker):
+def runner(mocker, monkeypatch):
+    monkeypatch.delenv('TELE_SESSION', raising=False)   # 수동 실행 경로로 고정
     client = FakeClient()
     load = mocker.patch.object(scrap, 'load_config', return_value=FILE_CONFIG)
     create = mocker.patch.object(scrap, 'create_client', return_value=client)
@@ -463,3 +466,186 @@ def test_collect_writes_json_file(tmp_path, mocker, fake_photo_fetch):
     with open(tmp_path / '20261208' / 'telegram_growth_semi_20261208.json', encoding='utf-8') as f:
         data = json.load(f)
     assert [e['id'] for e in data] == [10] and data[0]['text'] == '한글 본문'
+
+
+# --- 배치 실행: 잠금과 알림 ---
+
+NOW = dt.datetime(2026, 12, 8, 23, 0, 5, tzinfo=UTC)   # 2026-12-09 08:00 KST
+BATCH_ENV = {'TELE_SESSION': 'SESSION', 'CLOUD_RUN_EXECUTION': 'tech-news-telegram-x7k2p',
+             'CLOUD_RUN_TASK_ATTEMPT': '0'}
+
+
+@pytest.fixture
+def batch(runner):
+    runner.load.return_value = STRING_CONFIG
+    bucket = FakeBucket(clock=lambda: NOW)
+    sent = []
+
+    def run(argv, send=sent.append, env=BATCH_ENV):
+        return scrap.run_batch(argv, env=env, bucket=bucket, send=send, clock=lambda: NOW)
+
+    return SimpleNamespace(runner=runner, bucket=bucket, sent=sent, run=run)
+
+
+def batch_state(bucket):
+    return json.loads(bucket.objects[scrap.STATE_BLOB_NAME]['data'])
+
+
+def put_lock(bucket, run_id, minutes_ago):
+    started = NOW - dt.timedelta(minutes=minutes_ago)
+    bucket.put(scrap.LOCK_BLOB_NAME, json.dumps({'run_id': run_id, 'started_at': started.isoformat(), 'token': 't'}),
+               updated=started)
+
+
+def test_main_uses_batch_path_only_with_session_string(runner, mocker):
+    run_batch = mocker.patch.object(scrap, 'run_batch', return_value=7)
+
+    assert scrap.main(['--recent-days', '2'], env={'TELE_SESSION': 'S'}) == 7
+    run_batch.assert_called_once_with(['--recent-days', '2'], env={'TELE_SESSION': 'S'})
+
+    assert scrap.main(['20261208', '--channels', 'bumgore'], env={'TELE_SESSION': ' \n'}) == 0   # 빈 값은 수동 실행
+    run_batch.assert_called_once()
+
+
+def test_batch_success_records_state_releases_lock_and_sends_nothing(batch):
+    assert batch.run(['--recent-days', '2']) == 0
+
+    assert scrap.LOCK_BLOB_NAME not in batch.bucket.objects
+    last_run = batch_state(batch.bucket)['last_run']
+    assert last_run['run_id'] == 'tech-news-telegram-x7k2p' and last_run['result'] == 'success'
+    assert batch.sent == []
+
+
+def test_batch_failure_is_notified(batch):
+    def fetch_side_effect(client, channel, channel_url, date_str, **kwargs):
+        if channel_url == 'bornlupin' and date_str == '20261208':
+            raise RuntimeError('FloodWaitError 3600')
+        return [{'id': 1}]
+
+    batch.runner.fetch.side_effect = fetch_side_effect
+
+    assert batch.run(['--recent-days', '2']) == 1
+
+    text = batch.sent[0]
+    assert text.startswith('#### ❌ 텔레그램 수집 실패 (2026-12-09 08:00 KST)')
+    assert '- 실패 1개 채널: `bornlupin` (20261208) RuntimeError: FloodWaitError 3600' in text
+    assert f'- 성공 {len(scrap.CHANNEL_URLS) - 1}개 채널, 게시글 {2 * len(scrap.CHANNEL_URLS) - 1}건' in text
+    assert text.endswith('- 실행: `tech-news-telegram-x7k2p`')
+    assert scrap.LOCK_BLOB_NAME not in batch.bucket.objects
+
+
+def test_batch_skips_when_another_run_holds_lock(batch):
+    put_lock(batch.bucket, 'tech-news-telegram-other', minutes_ago=5)
+    before = dict(batch.bucket.objects[scrap.LOCK_BLOB_NAME])
+
+    assert batch.run(['--recent-days', '2']) == 0
+
+    batch.runner.create.assert_not_called()
+    assert batch.bucket.objects[scrap.LOCK_BLOB_NAME] == before
+    assert scrap.STATE_BLOB_NAME not in batch.bucket.objects   # 건너뛴 실행은 상태를 쓰지 않음
+    assert batch.sent == []
+
+
+def test_batch_takes_over_stale_lock_and_notifies(batch):
+    put_lock(batch.bucket, 'tech-news-telegram-old', minutes_ago=40)
+
+    assert batch.run(['--recent-days', '2']) == 0
+
+    assert len(batch.sent) == 1 and batch.sent[0].startswith('#### ⚠️ 텔레그램 수집 비정상 종료')
+    assert '`tech-news-telegram-old`' in batch.sent[0]
+    assert scrap.LOCK_BLOB_NAME not in batch.bucket.objects
+
+
+@pytest.mark.parametrize('argv, reason', [
+    (['--date', '2026-12-08'], '실행 인자 오류: 날짜 형식이 잘못되었습니다'),
+    (['--bogus'], '실행 인자 오류: unrecognized arguments: --bogus'),
+    (['--recent-days', 'two'], "실행 인자 오류: argument --recent-days: invalid int value: 'two'"),
+])
+def test_batch_argument_errors_are_notified(batch, argv, reason):
+    assert batch.run(argv) == 1   # argparse 오류도 종료(SystemExit)하지 않고 알림으로
+
+    batch.runner.create.assert_not_called()
+    assert f'- 수집을 시작하지 못했습니다: {reason}' in batch.sent[0]
+    assert scrap.LOCK_BLOB_NAME not in batch.bucket.objects
+
+
+def test_batch_unauthorized_session_is_notified(batch):
+    batch.runner.client.authorized = False
+
+    assert batch.run(['--recent-days', '2']) == 1
+
+    assert '세션 문자열이 인증되지 않았습니다' in batch.sent[0]
+
+
+def test_batch_unexpected_error_is_notified_and_lock_released(batch, mocker):
+    mocker.patch.object(scrap, 'collect', side_effect=KeyError('bug'))
+
+    assert batch.run(['--recent-days', '2']) == 1
+
+    assert "예상하지 못한 오류: KeyError: 'bug'" in batch.sent[0]
+    assert scrap.LOCK_BLOB_NAME not in batch.bucket.objects
+    assert batch.runner.client.disconnected
+
+
+def test_batch_send_failure_keeps_exit_code_and_stores_notice(batch):
+    def offline(text):
+        raise RuntimeError('Mattermost 꺼짐')
+
+    batch.runner.fetch.side_effect = RuntimeError('boom')
+    assert batch.run(['--recent-days', '2'], send=offline) == 1
+    assert [n['kind'] for n in batch_state(batch.bucket)['pending']] == ['failure']
+
+    batch.runner.fetch.side_effect = None
+    assert batch.run(['--recent-days', '2'], send=offline) == 0   # 알림 실패는 종료 코드를 바꾸지 않음
+    assert [n['kind'] for n in batch_state(batch.bucket)['pending']] == ['failure', 'recovery']
+
+
+def test_batch_without_webhook_stores_notices(batch):
+    batch.runner.fetch.side_effect = RuntimeError('boom')
+
+    assert scrap.run_batch(['--recent-days', '2'], env=BATCH_ENV, bucket=batch.bucket, send=None,
+                           clock=lambda: NOW) == 1
+
+    assert [n['kind'] for n in batch_state(batch.bucket)['pending']] == ['failure']
+
+
+def test_batch_lock_error_exits_1_without_collecting_and_notifies_directly(batch):
+    def gcs_down(op, name):
+        raise ServiceUnavailable('gcs down')
+
+    batch.bucket.hooks.append(gcs_down)
+
+    assert batch.run(['--recent-days', '2']) == 1
+
+    batch.runner.create.assert_not_called()
+    batch.runner.fetch.assert_not_called()
+    assert len(batch.sent) == 1
+    assert '- 수집을 시작하지 못했습니다: 실행 잠금을 얻지 못했습니다: ServiceUnavailable: 503 gcs down' in batch.sent[0]
+    assert batch.bucket.objects == {}   # 상태 파일은 쓰지 않음
+
+
+def test_batch_lock_error_send_failure_does_not_raise(batch):
+    def gcs_down(op, name):
+        raise ServiceUnavailable('gcs down')
+
+    def offline(text):
+        raise RuntimeError('Mattermost 꺼짐')
+
+    batch.bucket.hooks.append(gcs_down)
+
+    assert batch.run(['--recent-days', '2'], send=offline) == 1
+
+
+def test_batch_help_releases_lock(batch):
+    with pytest.raises(SystemExit) as exc_info:
+        batch.run(['--help'])
+
+    assert exc_info.value.code == 0
+    assert scrap.LOCK_BLOB_NAME not in batch.bucket.objects
+
+
+def test_batch_run_id():
+    assert scrap.batch_run_id(BATCH_ENV) == ('tech-news-telegram-x7k2p', 0)
+    assert scrap.batch_run_id({**BATCH_ENV, 'CLOUD_RUN_TASK_ATTEMPT': '1'}) == ('tech-news-telegram-x7k2p', 1)
+    run_id, attempt = scrap.batch_run_id({'CLOUD_RUN_TASK_ATTEMPT': 'x'})
+    assert run_id.startswith('local-') and attempt == 0

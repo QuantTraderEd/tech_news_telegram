@@ -12,13 +12,20 @@
 일자 파일은 그 일자의 글을 전부 다시 읽어 덮어씁니다. 실패한 채널·일자는 저장하지 않으므로 기존 파일이 남습니다.
 접속 설정(config.json 또는 환경 변수)은 src/telegram_session.py 를 참고하세요.
 
+배치 실행 (환경 변수 TELE_SESSION 에 세션 문자열이 있을 때, 즉 Cloud Run)
+    - 수집 전에 GCS 잠금(batch_state/tech_news_telegram.lock)을 얻습니다. 다른 실행이 쥐고 있으면 수집하지 않고 0 으로 끝냅니다.
+    - 끝나면 결과를 Mattermost(MATTERMOST_WEBHOOK_URL)로 알립니다. 보내지 못한 알림은
+      batch_state/tech_news_telegram.json 에 보관했다가 다음 실행에서 보냅니다. (src/run_lock.py, src/notifier.py)
+    서버의 수동 실행(세션 파일 사용)은 잠금과 알림을 쓰지 않습니다.
+
 종료 코드
-    0: 모든 채널·일자를 처리함 (글 없음, 채널별 수집 시작일 전이라 건너뜀 포함)
+    0: 모든 채널·일자를 처리함 (글 없음, 채널별 수집 시작일 전이라 건너뜀 포함), 또는 다른 배치 실행이 수집 중이라 건너뜀
     1: 실패한 채널·일자가 있거나, 인자·설정·인증 오류로 수집을 시작하지 못함
 """
 import os
 import sys
 import json
+import socket
 import logging
 import argparse
 import datetime as dt
@@ -27,7 +34,9 @@ from dataclasses import dataclass, field
 from src.gcs_upload_json import upload_local_file_to_gcs
 from src.album_merge import group_messages, filter_groups_by_date, build_entries
 from src.tme_photo import fetch_photo_urls
-from src.telegram_session import TelegramSetupError, load_config, create_client, connect_client
+from src.telegram_session import ENV_SESSION, TelegramSetupError, load_config, create_client, connect_client
+from src.run_lock import GcsRunLock
+from src import notifier
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -95,6 +104,14 @@ OUTPUT_DIR = os.path.join(PROJECT_DIR, 'data')
 GCS_BUCKET_NAME = 'gcs-private-pjt-data'
 GCS_BASE_PATH = 'news_data'
 
+# 배치 실행의 잠금과 상태 파일 (같은 버킷. 검색 동기화는 news_data/ 만 읽으므로 영향 없음)
+LOCK_BLOB_NAME = 'batch_state/tech_news_telegram.lock'
+STATE_BLOB_NAME = 'batch_state/tech_news_telegram.json'
+
+# Cloud Run 작업이 넣어 주는 실행 이름과 재시도 번호
+ENV_EXECUTION = 'CLOUD_RUN_EXECUTION'
+ENV_TASK_ATTEMPT = 'CLOUD_RUN_TASK_ATTEMPT'
+
 DATE_FORMAT = '%Y%m%d'
 
 
@@ -147,6 +164,14 @@ class RunResult:
         counts = ' · '.join(f"{STATUS_LABELS[status]} {self.count(status)}" for status in STATUS_LABELS)
         return (f"📊 수집 요약: 일자 {len(self.dates)}개({', '.join(self.dates)}), "
                 f"채널·일자 {len(self.items)}건 중 {counts}, 게시글 {self.posts}건")
+
+
+@dataclass
+class RunOutcome:
+    """실행 한 번의 종료 코드와 내용. 수집을 시작하지 못했으면 result 는 None 이고 error 에 이유가 있습니다."""
+    exit_code: int
+    result: RunResult = None
+    error: str = ''
 
 
 # --- 일자와 채널 ---
@@ -340,8 +365,19 @@ def collect(client, channels: list, dates: list, *, upload_gcs: bool = True,
 
 # --- 실행 ---
 
-def parse_args(argv: list = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="텔레그램 채널 메시지를 UTC 일자 단위로 수집합니다.")
+class _ArgumentParser(argparse.ArgumentParser):
+    """raise_on_error 면 인자 오류에서 종료하지 않고 UsageError 를 올립니다. (배치 실행이 알림을 만들 수 있도록)"""
+    raise_on_error = False
+
+    def error(self, message):
+        if self.raise_on_error:
+            raise UsageError(message)
+        super().error(message)
+
+
+def parse_args(argv: list = None, raise_on_error: bool = False) -> argparse.Namespace:
+    parser = _ArgumentParser(description="텔레그램 채널 메시지를 UTC 일자 단위로 수집합니다.")
+    parser.raise_on_error = raise_on_error
     parser.add_argument(
         "--date", "-d",
         default=None,
@@ -389,8 +425,13 @@ def parse_args(argv: list = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def run(args: argparse.Namespace) -> int:
-    """인자를 검사하고 텔레그램에 한 번 연결해 수집합니다. 종료 코드를 돌려줍니다."""
+def _failed(message: str) -> RunOutcome:
+    logger.error(f"❌ {message}")
+    return RunOutcome(exit_code=1, error=message)
+
+
+def execute(args: argparse.Namespace) -> RunOutcome:
+    """인자를 검사하고 텔레그램에 한 번 연결해 수집합니다."""
     try:
         # 인자 우선순위: --date/-d -> 위치 인자 -> UTC 오늘
         dates = resolve_target_dates(args.date or args.positional_date, args.recent_days)
@@ -398,8 +439,7 @@ def run(args: argparse.Namespace) -> int:
         if args.include_reposts and not args.channels:
             raise UsageError("--include-reposts 는 --channels 로 채널을 지정해야 사용할 수 있습니다.")
     except UsageError as e:
-        logger.error(f"❌ {e}")
-        return 1
+        return _failed(f"실행 인자 오류: {e}")
 
     logger.info(f"📅 대상 수집 일자: {', '.join(dates)} (GCS 업로드: {'활성화' if args.upload_gcs else '비활성화'}, "
                 f"사진 주소 수집: {'활성화' if args.photo_urls else '비활성화'})")
@@ -412,8 +452,7 @@ def run(args: argparse.Namespace) -> int:
         config = load_config()
         client = create_client(config)
     except TelegramSetupError as e:
-        logger.error(f"❌ {e}")
-        return 1
+        return _failed(str(e))
 
     try:
         logger.info(f"⏳ 텔레그램 클라이언트 시작 중... "
@@ -421,11 +460,10 @@ def run(args: argparse.Namespace) -> int:
         try:
             connect_client(client, config)
         except TelegramSetupError as e:
-            logger.error(f"❌ {e}")
-            return 1
+            return _failed(str(e))
         except Exception as e:
             logger.error(f"❌ 텔레그램에 연결하지 못했습니다: {type(e).__name__}: {e}", exc_info=True)
-            return 1
+            return RunOutcome(exit_code=1, error=f"텔레그램에 연결하지 못했습니다: {type(e).__name__}: {e}")
 
         result = collect(client, channels, dates, upload_gcs=args.upload_gcs,
                          collect_photo_urls=args.photo_urls, include_reposts=args.include_reposts)
@@ -435,10 +473,92 @@ def run(args: argparse.Namespace) -> int:
     logger.info(result.summary())
     for item in result.failures:
         logger.error(f"❌ 실패: {item.channel} {item.date} - {item.error}")
-    return 0 if result.ok else 1
+    return RunOutcome(exit_code=0 if result.ok else 1, result=result)
 
 
-def main(argv: list = None) -> int:
+def run(args: argparse.Namespace) -> int:
+    """수동 실행: 수집하고 종료 코드를 돌려줍니다."""
+    return execute(args).exit_code
+
+
+# --- 배치 실행 (Cloud Run) ---
+
+def is_batch_run(env) -> bool:
+    """세션 문자열로 실행하면 배치 실행입니다. (서버의 수동 실행은 세션 파일을 씁니다)"""
+    return bool((env.get(ENV_SESSION) or '').strip())
+
+
+def batch_run_id(env) -> tuple:
+    """(실행 ID, 재시도 번호). Cloud Run 의 실행 이름을 쓰고, 없으면(로컬 시험) 호스트와 프로세스로 만듭니다."""
+    run_id = (env.get(ENV_EXECUTION) or '').strip() or f"local-{socket.gethostname()}-{os.getpid()}"
+    try:
+        attempt = int(env.get(ENV_TASK_ATTEMPT) or 0)
+    except ValueError:
+        attempt = 0
+    return run_id, attempt
+
+
+def execute_batch(argv: list = None) -> RunOutcome:
+    """배치 실행의 수집 부분. 인자 오류와 예상하지 못한 오류도 실패 결과로 돌려줍니다. (알림을 만들기 위해)"""
+    try:
+        args = parse_args(argv, raise_on_error=True)
+    except UsageError as e:
+        return _failed(f"실행 인자 오류: {e}")
+    try:
+        return execute(args)
+    except Exception as e:
+        logger.error(f"❌ 예상하지 못한 오류로 수집을 마치지 못했습니다: {type(e).__name__}: {e}", exc_info=True)
+        return RunOutcome(exit_code=1, error=f"예상하지 못한 오류: {type(e).__name__}: {e}")
+
+
+def run_batch(argv: list = None, *, env=None, bucket=None, send=None, clock=notifier.utcnow) -> int:
+    """
+    배치 실행: 잠금을 가장 먼저 얻고, 수집한 뒤, 결과를 알리고, 잠금을 놓습니다.
+
+    :param bucket: GCS 버킷 (기본값: GCS_BUCKET_NAME). 잠금과 상태 파일을 둡니다
+    :param send: 알림을 보내는 callable(text) (기본값: MATTERMOST_WEBHOOK_URL 로 보냄, 없으면 보관만)
+    """
+    env = os.environ if env is None else env
+    send = send if send is not None else notifier.make_sender(env)
+    started_at = clock()
+    run_id, attempt = batch_run_id(env)
+    logger.info(f"🤖 배치 실행 {run_id} (시도 {attempt + 1}) 시작")
+
+    try:
+        if bucket is None:
+            from google.cloud import storage
+            bucket = storage.Client().bucket(GCS_BUCKET_NAME)
+        lock = GcsRunLock(bucket, LOCK_BLOB_NAME, run_id, started_at, clock=clock)
+        acquired = lock.acquire()
+    except Exception as e:
+        # 잠금 없이는 상태 파일을 쓸 수 없으므로 보관 없이 바로 알리기만 합니다.
+        message = f"실행 잠금을 얻지 못했습니다: {type(e).__name__}: {e}"
+        logger.error(f"❌ {message} 수집하지 않습니다.")
+        notifier.send_now(notifier.RunReport(run_id=run_id, attempt=attempt, started_at=started_at, ok=False,
+                                             error=message), send)
+        return 1
+
+    if not acquired.acquired:
+        holder = acquired.holder
+        detail = f" (잠금: 실행 {holder.run_id}, {holder.started_at} 시작)" if holder else ""
+        logger.warning(f"⏭️ 다른 실행이 수집 중이어서 이번 실행은 수집하지 않고 끝냅니다.{detail}")
+        return 0
+
+    try:
+        outcome = execute_batch(argv)
+        report = notifier.RunReport(run_id=run_id, attempt=attempt, started_at=started_at,
+                                    ok=outcome.exit_code == 0, result=outcome.result, error=outcome.error)
+        notifier.finish_batch_run(notifier.BatchStateStore(bucket, STATE_BLOB_NAME), report,
+                                  taken_over=acquired.taken_over, send=send, clock=clock)
+        return outcome.exit_code
+    finally:
+        lock.release()
+
+
+def main(argv: list = None, env=None) -> int:
+    env = os.environ if env is None else env
+    if is_batch_run(env):
+        return run_batch(argv, env=env)
     return run(parse_args(argv))
 
 
