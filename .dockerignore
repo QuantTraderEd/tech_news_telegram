@@ -1,0 +1,18 @@
+# 허용 목록 방식: 모든 파일을 빼고, 이미지에 필요한 것만 다시 넣습니다.
+# config.json, *.session(텔레그램 로그인 정보), data/, backups/, doc/, .venv 같은 로컬 파일이
+# 실수로 이미지에 들어가지 않도록 합니다. 새 파일을 이미지에 넣으려면 여기에 '!경로'를 더합니다.
+*
+
+!requirements.txt
+!telegram_scrap_run.py
+!src/
+!scripts/
+!tests/
+
+# 허용한 폴더 안에서도 빼는 것
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.session
+**/*.session-journal
+**/config.json

@@ -1,0 +1,78 @@
+# 텔레그램 수집 배치(Cloud Run 작업 tech-news-telegram)의 빌드, 테스트, 푸시, 배포
+# doc/DEV_PLAN_CLOUD_RUN_BATCH_20261208.md "빌드와 배포", "작업 설정" 참고
+#
+# - main 브랜치에 push 하면 빌드 트리거 trigger-tech-news-telegram 이 실행합니다.
+# - 이미지 안의 테스트가 실패하면 푸시와 배포를 하지 않습니다. 지난 이미지로 수집이 계속됩니다.
+# - 이미지는 빌드 ID 와 latest 두 태그로 올리고, 작업은 빌드 ID 태그로 배포합니다.
+#   되돌릴 때: gcloud run jobs update tech-news-telegram --region=asia-northeast3 --image=<이미지>:<이전 빌드 ID>
+# - 작업 설정(실행 계정, 제한, 비밀 연결)은 모두 Deploy 단계에 적습니다. 콘솔에서 바꾼 설정은 다음 배포 때 이 값으로 돌아옵니다.
+
+steps:
+  # 1. 이미지 빌드
+  - id: Build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}:$BUILD_ID
+      - --tag=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}:latest
+      - .
+
+  # 2. 이미지 안에서 단위 테스트 (네트워크·GCS·텔레그램 접속 없음)
+  #    코드 폴더는 실행 사용자가 쓸 수 없으므로 pytest 캐시를 끕니다.
+  - id: Test
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - --entrypoint=python
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}:$BUILD_ID
+      - -m
+      - pytest
+      - -q
+      - -p
+      - no:cacheprovider
+
+  # 3. Artifact Registry 로 푸시 (빌드 ID, latest 두 태그)
+  - id: Push
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - --all-tags
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}
+
+  # 4. Cloud Run 작업 배포 (없으면 만들고, 있으면 고칩니다)
+  #    비밀은 Secret Manager 의 최신 버전을 실행할 때마다 읽습니다. 비밀 값을 바꾸면 재배포 없이 다음 실행부터 반영됩니다.
+  - id: Deploy
+    name: gcr.io/cloud-builders/gcloud
+    args:
+      - run
+      - jobs
+      - deploy
+      - ${_JOB_NAME}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}:$BUILD_ID
+      - --region=${_REGION}
+      - --service-account=${_SERVICE_ACCOUNT}@$PROJECT_ID.iam.gserviceaccount.com
+      - --tasks=1
+      - --parallelism=1
+      - --max-retries=1
+      - --task-timeout=15m
+      - --cpu=1
+      - --memory=512Mi
+      - --set-secrets=TELE_API_ID=telegram-api-id:latest,TELE_API_HASH=telegram-api-hash:latest,TELE_SESSION=telegram-session:latest,MATTERMOST_WEBHOOK_URL=mattermost-webhook-url:latest
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}:$BUILD_ID
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}:latest
+
+substitutions:
+  _REGION: asia-northeast3
+  _REPO_NAME: gar-pvt-pjt-repository
+  _IMAGE_NAME: tech-news-telegram
+  _JOB_NAME: tech-news-telegram
+  _SERVICE_ACCOUNT: sa-pvt-pjt-cloudrun-tntele
+
+options:
+  # 트리거에 실행 계정(sa-pvt-pjt-cloudbuild)을 지정하면 로그 위치를 정해야 합니다.
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1200s
