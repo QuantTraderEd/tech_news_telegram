@@ -1,0 +1,177 @@
+# tech_news_telegram
+
+텔레그램 투자·기술 채널의 게시글을 UTC 일자 단위로 수집해 JSON 파일로 저장하고 GCS에 올린다.
+Cloud Run 작업으로 하루 4회(평일은 5회) 자동 실행하며, 수집한 파일은 `tech_news_search`가 GCS에서 읽어 색인한다.
+
+## 동작 개요
+
+1. 텔레그램에 한 번 연결하고, 채널마다 채널 정보를 한 번 조회한다.
+2. 채널·일자마다 그 일자(UTC 00:00~24:00)의 글을 전부 읽는다. 자정에 걸친 앨범을 놓치지 않도록 앞뒤 60초를 더 읽는다.
+3. 앨범(사진 여러 장짜리 글)은 `grouped_id`로 묶어 항목 하나로 합친다.
+4. `data/{YYYYMMDD}/telegram_{채널}_{YYYYMMDD}.json`에 저장하고 수집 버킷의 `news_data/{YYYYMMDD}/` 아래에 올린다.
+
+일자 파일은 매번 그 일자의 글을 전부 다시 읽어 덮어쓴다. 실패한 채널·일자는 저장하지 않으므로 기존 파일이 그대로 남는다. 글이 없는 일자는 파일을 만들지 않는다.
+
+수집 채널 목록은 `telegram_scrap_run.py`의 `CHANNEL_URLS`에 있다.
+
+## 수집 JSON 형식
+
+파일 하나는 항목 리스트이며 최신 글이 먼저 온다.
+
+```json
+{
+  "id": 9109,
+  "date": "2026-12-01T23:30:09+00:00",
+  "text": "GPU 렌탈 가격 상승 분석\n\nhttps://blog.naver.com/...",
+  "views": 1410,
+  "forwards": 37,
+  "url": "https://t.me/Badonions/9109",
+  "has_media": true,
+  "media_type": "web link",
+  "message_ids": [9109],
+  "photo_urls": []
+}
+```
+
+| 필드 | 내용 |
+| --- | --- |
+| `id`, `date`, `url` | 앨범이면 가장 작은 ID 메시지의 값 |
+| `text` | 본문이 있는 메시지의 본문을 ID 순으로 빈 줄을 두고 이은 값 |
+| `views`, `forwards` | 앨범 안의 최댓값 |
+| `media_type` | `web link`, `photo`, `video`, `document`, `other media` 중 하나. 미디어가 없으면 `null` |
+| `message_ids` | 합쳐진 메시지 ID 전체(오름차순) |
+| `photo_urls` | 사진 이미지 주소. 지금은 수집을 꺼 두어 항상 빈 리스트 |
+
+형식을 바꿀 때는 후속 소비자인 `tech_news_search`도 함께 확인한다.
+
+## 설치
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+GCS 업로드에는 Google Cloud 기본 인증(서버의 서비스 계정 또는 `gcloud auth application-default login`)이 필요하다.
+
+## 접속 설정
+
+실행 방식에 따라 텔레그램 접속 정보를 다르게 읽는다(`src/telegram_session.py`).
+
+| 실행 방식 | API ID·해시 | 세션 |
+| --- | --- | --- |
+| 서버 수동 실행 | `config.json` | 세션 파일 `my_session.session`. 인증되지 않았으면 터미널에서 인증 코드를 입력받는다 |
+| Cloud Run 배치 | 환경 변수 `TELE_API_ID`, `TELE_API_HASH` | 환경 변수 `TELE_SESSION`(세션 문자열). 입력을 기다리지 않는다 |
+
+환경 변수가 있으면 `config.json`보다 우선한다. 서버용 `config.json`은 다음 형식이며 저장소에 올리지 않는다.
+
+```json
+{
+  "tele_api_id": "12345678",
+  "tele_api_hash": "...",
+  "tele_pn": "+82..."
+}
+```
+
+`config.json`, `*.session`, 세션 문자열은 계정 전체에 접근할 수 있는 값이다. 저장소, 이미지, 로그에 남기지 않는다.
+
+## 수동 실행
+
+```bash
+python telegram_scrap_run.py                        # UTC 오늘 하루
+python telegram_scrap_run.py --date 20261205        # 지정 일자 (위치 인자 20261205 도 가능)
+python telegram_scrap_run.py --recent-days 2        # UTC 어제와 오늘
+python telegram_scrap_run.py --date 20261203 --no-upload-gcs
+python telegram_scrap_run.py --date 20261205 --channels growth_semi bumgore
+```
+
+| 옵션 | 내용 |
+| --- | --- |
+| `--date`, `-d`, 위치 인자 | 수집할 일자(YYYYMMDD). 기본값은 UTC 오늘 |
+| `--recent-days N` | UTC 오늘부터 과거로 N일. `--date`와 함께 쓸 수 없다 |
+| `--upload-gcs` / `--no-upload-gcs` | GCS 업로드 여부. 기본값은 업로드 |
+| `--photo-urls` / `--no-photo-urls` | 사진 주소 수집 여부. 기본값은 끔 |
+| `--channels CHANNEL ...` | 지정한 채널만 수집 |
+| `--include-reposts` | 일회성. 채널별 수집 시작일과 재게시분 제외를 무시한다. `--channels` 필수 |
+
+긴 기간은 `run_date_range.sh`로 하루씩 실행한다. 뒤에 붙인 옵션은 그대로 전달된다.
+
+```bash
+./run_date_range.sh 20260901 20260905
+./run_date_range.sh 2026-09-01 2026-09-05 --no-upload-gcs
+```
+
+UTC 기준이므로 한국 시간으로는 09:00에 일자가 바뀐다.
+
+### 종료 코드
+
+- `0`: 모든 채널·일자를 처리했다(글 없음, 수집 시작일 전이라 건너뜀 포함). 또는 다른 배치 실행이 수집 중이라 건너뛰었다.
+- `1`: 실패한 채널·일자가 있거나, 인자·설정·인증 오류로 수집을 시작하지 못했다.
+
+## 주의: aethersemiconductor 재게시분
+
+`aethersemiconductor` 채널은 2026-11-05~06에 옛 채널의 글 약 2.6만 건(ID 3~26656)이 새 채널로 재게시되어 게시일이 모두 11/5·11/6으로 찍혀 있다. 그래서 다음 두 설정을 둔다.
+
+- `REPOST_MAX_IDS`: ID 26656 이하 메시지는 수집하지 않는다.
+- `CHANNEL_START_DATES`: 20261107 전 일자는 건너뛴다.
+
+`20261106` 일자 파일에는 재게시분이 들어 있고 `tech_news_search`가 이 파일에서 원래 게시일을 복원한다. 기본 옵션으로 다시 수집하면 재게시분이 빠진 채 덮어써지므로, 이 파일을 다시 받아야 할 때는 반드시 다음처럼 실행한다.
+
+```bash
+python telegram_scrap_run.py --date 20261106 --channels aethersemiconductor --include-reposts
+```
+
+## Cloud Run 배치
+
+| 항목 | 내용 |
+| --- | --- |
+| 실행 형태 | Cloud Run 작업. Cloud Scheduler가 정해진 시각에 실행한다 |
+| 실행 인자 | `--recent-days 2` (UTC 어제와 오늘) |
+| 실행 시각 | 하루 4회, 평일에는 장 시작 전에 1회 더 |
+| 실행 계정 | 작업 전용 서비스 계정. 수집 버킷 쓰기와 비밀 읽기 권한만 가진다 |
+| 비밀 | API ID·해시, 세션 문자열, Mattermost 웹훅 주소를 Secret Manager에 두고 실행할 때 환경 변수로 넣는다 |
+
+환경 변수 `TELE_SESSION`이 있으면 배치 실행으로 보고 다음을 더 한다.
+
+- **실행 잠금**: 수집 전에 수집 버킷의 `batch_state/` 아래 잠금 객체를 얻는다. 같은 세션을 두 곳에서 동시에 쓰면 텔레그램이 세션을 무효로 만들 수 있어서다. 다른 실행이 쥐고 있으면 수집하지 않고 0으로 끝난다. 30분 넘게 남은 잠금은 비정상 종료로 보고 이어받는다(`src/run_lock.py`).
+- **Mattermost 알림**: 수집 실패, 복구, 비정상 종료, 10시간 넘는 실행 공백을 알린다. 성공한 실행은 알리지 않는다. Mattermost 서버는 평일 낮에만 켜져 있으므로, 보내지 못한 알림은 수집 버킷의 `batch_state/` 아래 상태 파일에 보관했다가 다음 실행에서 보낸다(`src/notifier.py`).
+
+서버 수동 실행(세션 파일 사용)은 잠금과 알림을 쓰지 않는다.
+
+## 프로젝트 구조
+
+```
+telegram_scrap_run.py      수집 진입점 (수동 실행과 배치 실행)
+run_date_range.sh          일자 구간을 하루씩 수집
+scripts/create_session.sh  배치 전용 세션 문자열 생성 (일회성)
+src/
+  telegram_session.py      접속 설정 읽기, 클라이언트 생성·연결
+  album_merge.py           앨범 병합과 미디어 분류
+  tme_photo.py             공개 임베드 페이지(t.me)에서 사진 주소 수집
+  gcs_upload_json.py       GCS 업로드
+  run_lock.py              GCS 실행 잠금
+  notifier.py              Mattermost 알림과 보관
+  create_session.py        세션 문자열 생성
+tests/                     단위 테스트 (네트워크·GCS·텔레그램 접속 없음)
+Dockerfile, cloudbuild.yml Cloud Run 이미지와 빌드·배포
+```
+
+## 테스트
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+테스트는 텔레그램, GCS, 네트워크에 접속하지 않는다. GCS는 `tests/fake_gcs.py`의 대역을, 사진 주소 수집은 `tests/fixtures/`의 HTML을 쓴다.
+
+## 사진 주소 수집을 꺼 둔 이유
+
+공개 페이지(t.me)의 사진 주소는 CDN 임시 토큰이라 하루 안에 만료되고, 수집 시간의 대부분을 차지한다. 사진 파일 자체를 GCS에 보관하는 방식으로 바꾸기 전까지 기본값을 꺼 둔다(`COLLECT_PHOTO_URLS_DEFAULT = False`). 꺼 두어도 앨범 병합은 하며 `photo_urls`는 빈 리스트다.
+
+## 문서
+
+계획서와 절차서는 `doc/`에 있으며 저장소에는 올리지 않는다.
+
+- `DEV_PLAN_CLOUD_RUN_BATCH_20261208.md`: Cloud Run 정기 배치
+- `GUIDE_MATTERMOST_ALERT_SETUP_20261208.md`: Mattermost 알림 설정 절차
+- `DEV_PLAN_ALBUM_MERGE_PHOTO_URLS_20261206.md`: 앨범 병합과 사진 주소
+- `DEV_PLAN_TELEGRAM_PHOTO_FILE_ARCHIVE_20261207.md`: 사진 파일 보관
