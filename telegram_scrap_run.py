@@ -55,9 +55,11 @@ CHANNEL_URLS = [
     "samsungpe",    # 삼성 일본 주식
     "ss_global_aerospace",  # 삼성 우주항공
     "s_esthermobility",    # 삼성 자동차/모빌리티
+    "merITz_tech",    # 메리츠 Tech
     "growth_semi",
     # "aetherjapanresearch",    # 채널 종료
     "aethersemiconductor",  # 애테르반도체
+    "ahnttena",    # 안테나 (안석현테크나들이)
     "bumgore",     # 시장이야기 by 제이슨
     "bornlupin",   # 루팡
     "d_ticker",    # 딘스티커
@@ -65,7 +67,7 @@ CHANNEL_URLS = [
     "kkkontemp",   # KK Kontemporaries
     "one_going",   # 요약하는 고잉
     "Badonions",   # 나쁜양파
-    "valjuman",    # 지엘리서치
+    "valjuman",    # 지엘리서치    
 ]
 
 # 과거 글이 일괄 재게시된 채널: 해당 ID 이하 메시지는 수집에서 제외합니다.
