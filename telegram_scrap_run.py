@@ -55,6 +55,7 @@ CHANNEL_URLS = [
     "samsungpe",    # 삼성 일본 주식
     "ss_global_aerospace",  # 삼성 우주항공
     "s_esthermobility",    # 삼성 자동차/모빌리티
+    "merITz_tech",    # 메리츠 Tech
     "growth_semi",
     # "aetherjapanresearch",    # 채널 종료
     "aethersemiconductor",  # 애테르반도체
