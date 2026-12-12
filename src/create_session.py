@@ -30,7 +30,7 @@ if PROJECT_DIR not in sys.path:
 from telethon.sync import TelegramClient  # noqa: E402
 from telethon.sessions import StringSession  # noqa: E402
 
-from src.telegram_session import BATCH_DEVICE_MODEL, ENV_SESSION, TelegramSetupError, load_config  # noqa: E402
+from src.telegram_session import ENV_SESSION, BATCH_DEVICE_MODEL, TelegramSetupError, load_config  # noqa: E402
 
 SECRET_COMMAND = "scripts/create_session.sh | gcloud secrets versions add telegram-session --data-file=-"
 

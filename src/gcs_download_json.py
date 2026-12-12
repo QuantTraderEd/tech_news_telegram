@@ -2,8 +2,6 @@ import os
 import sys
 import site
 import logging
-import traceback
-import datetime as dt
 
 import pytz
 from google.cloud import storage
@@ -23,15 +21,16 @@ logger.addHandler(stream_log)
 
 kst_timezone = pytz.timezone('Asia/Seoul')
 
-from src.services import tweet_scrapper_post
+from src.services import tweet_scrapper_post  # noqa: E402
+
 
 def download_gcs_to_local(
     file_name: str,
-    bucket_name: str ='gcs-private-pjt-data', 
-    gcs_base_path: str ='news_data', 
+    bucket_name: str ='gcs-private-pjt-data',
+    gcs_base_path: str ='news_data',
     date_str: str ='20000101',
     local_file_path: str = f'{pjt_home_path}/data'):
-    
+
     """
     Google Cloud Storage에서 파일을 로컬로 다운로드합니다.
 
@@ -74,12 +73,12 @@ def download_gcs_to_local(
         raise
 
     return 0
-    
+
 def local_test():
     file_name = 'rwang07_posts.json'
     ret = download_gcs_to_local(file_name, date_str='20250711')
     logger.info(f"ret => {ret}")
-    
+
 def download_gcs_posts_json_to_local(target_user_list:list = [], target_date:str = '20000101'):
     if not target_user_list:
         target_user_list = tweet_scrapper_post.TARGET_USERNAMES

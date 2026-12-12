@@ -1,7 +1,7 @@
-import os
 import io
-import socket
+import os
 import site
+import socket
 import logging
 import urllib.error
 
@@ -13,7 +13,7 @@ pjt_home_path = os.path.abspath(pjt_home_path)
 
 site.addsitedir(pjt_home_path)
 
-from src import tme_photo
+from src import tme_photo  # noqa: E402
 
 # 단위테스트 실행 커멘드 (네트워크 접속 없음)
 # pytest -vs tests/test_tme_photo.py

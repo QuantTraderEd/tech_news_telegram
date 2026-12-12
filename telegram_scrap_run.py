@@ -29,14 +29,14 @@ import socket
 import logging
 import argparse
 import datetime as dt
-from dataclasses import dataclass, field
+from dataclasses import field, dataclass
 
-from src.gcs_upload_json import upload_local_file_to_gcs
-from src.album_merge import group_messages, filter_groups_by_date, build_entries
-from src.tme_photo import fetch_photo_urls
-from src.telegram_session import ENV_SESSION, TelegramSetupError, load_config, create_client, connect_client
-from src.run_lock import GcsRunLock
 from src import notifier
+from src.run_lock import GcsRunLock
+from src.tme_photo import fetch_photo_urls
+from src.album_merge import build_entries, group_messages, filter_groups_by_date
+from src.gcs_upload_json import upload_local_file_to_gcs
+from src.telegram_session import ENV_SESSION, TelegramSetupError, load_config, create_client, connect_client
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -67,7 +67,7 @@ CHANNEL_URLS = [
     "kkkontemp",   # KK Kontemporaries
     "one_going",   # 요약하는 고잉
     "Badonions",   # 나쁜양파
-    "valjuman",    # 지엘리서치    
+    "valjuman",    # 지엘리서치
 ]
 
 # 과거 글이 일괄 재게시된 채널: 해당 ID 이하 메시지는 수집에서 제외합니다.

@@ -1,8 +1,10 @@
 import os
-import site
 import json
+import site
 
 import pytest
+from telethon.crypto import AuthKey
+from telethon.sessions import StringSession
 
 src_path = os.path.dirname(__file__)
 pjt_home_path = os.path.join(src_path, os.pardir)
@@ -10,10 +12,7 @@ pjt_home_path = os.path.abspath(pjt_home_path)
 
 site.addsitedir(pjt_home_path)
 
-from telethon.crypto import AuthKey
-from telethon.sessions import StringSession
-
-from src import telegram_session as ts
+from src import telegram_session as ts  # noqa: E402
 
 # 단위테스트 실행 커멘드 (텔레그램 접속 없음)
 # pytest -vs tests/test_telegram_session.py

@@ -1,4 +1,4 @@
-telethon==1.44.0
+telethon==1.46.0
 google-cloud-storage==3.13.1
 pytz==2026.3.post1
 pytest==9.1.1

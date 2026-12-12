@@ -1,0 +1,16 @@
+line-length = 120
+target-version = "py314"
+src = [".", "tests"]
+
+[lint]
+select = [
+    "E", "W",  # pycodestyle (PEP 8 스타일)
+    "F",       # pyflakes (미사용 import·변수 등)
+    "I",       # isort (import 순서)
+]
+
+[lint.isort]
+known-first-party = ["src", "telegram_scrap_run", "fake_gcs", "tests"]
+force-sort-within-sections = false  # 그룹 안에서 import x 를 먼저, from x import y 를 나중에
+from-first = false
+length-sort = true  # 짧은 줄부터 긴 줄 순으로 정렬 (같은 길이면 알파벳순)
