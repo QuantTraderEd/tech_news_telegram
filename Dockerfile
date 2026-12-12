@@ -5,7 +5,7 @@
 #   TELE_API_ID, TELE_API_HASH, TELE_SESSION(세션 문자열), MATTERMOST_WEBHOOK_URL
 # 이미지에는 config.json, 세션 파일, 수집 데이터를 넣지 않습니다. (.dockerignore)
 
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 # 로그를 바로 내보내고(Cloud Logging), 읽기 전용 위치에 .pyc 를 쓰려 하지 않습니다.
 ENV PYTHONUNBUFFERED=1 \
