@@ -1,8 +1,8 @@
 import os
 import sys
 import logging
-import traceback
 import datetime as dt
+import traceback
 
 import pytz
 from google.cloud import storage
@@ -21,9 +21,9 @@ logger.addHandler(stream_log)
 
 kst_timezone = pytz.timezone('Asia/Seoul')
 
-def upload_local_file_to_gcs(local_file_path: str, 
-                             bucket_name: str ='gcs-private-pjt-data', 
-                             gcs_base_path: str ='news_data', 
+def upload_local_file_to_gcs(local_file_path: str,
+                             bucket_name: str ='gcs-private-pjt-data',
+                             gcs_base_path: str ='news_data',
                              date_str: str ='20000101'):
     """
     로컬 파일을 Google Cloud Storage로 업로드합니다.
@@ -51,7 +51,7 @@ def upload_local_file_to_gcs(local_file_path: str,
     gcs_destination_path = f"{gcs_base_path}/{date_str}/"
 
     logger.info(f"start upload '{local_file_path}' file to 'gs://{bucket_name}/{gcs_destination_path}'...")
-        
+
     filename = os.path.basename(local_file_path)
     blob_name = f"{gcs_destination_path}{filename}"
     blob = bucket.blob(blob_name)
@@ -62,16 +62,16 @@ def upload_local_file_to_gcs(local_file_path: str,
     except Exception as e:
         logger.error(f"'{filename}' upload fail!!! => {e}")
         raise
-    
+
     return 0
-            
+
 def local_test():
     # 테스트를 위해 'data' 디렉토리와 더미 JSON 파일 생성
     os.makedirs(f'{pjt_home_path}/data', exist_ok=True)
-    
+
     local_file_path_1 = f'{pjt_home_path}/data/test_news_1.json'
     local_file_path_2 = f'{pjt_home_path}/data/test_news_2.json'
-    
+
     with open(local_file_path_1, 'w') as f:
         f.write('{"title": "테스트 뉴스 1", "content": "이것은 테스트 기사입니다."}')
     with open(local_file_path_2, 'w') as f:
@@ -87,15 +87,15 @@ def local_test():
     os.remove(f'{pjt_home_path}/data/test_news_1.json')
     os.remove(f'{pjt_home_path}/data/test_news_2.json')
     # os.rmdir('data')
-    
+
 def main(target_news_site: str, base_ymd: str):
     """
     articles.json 파일 GCS 업로드 메인 배치
     :param str target_news_site: 뉴스 수집 사이트 이름 (zdnet, thelec)
-    :param str base_ymd: GCS 업로드 날짜 (yyyymmdd)  
+    :param str base_ymd: GCS 업로드 날짜 (yyyymmdd)
     :return: None
     """
-    
+
     local_data_dir=f'{pjt_home_path}/data'
     try:
         for filename in os.listdir(local_data_dir):
@@ -104,7 +104,7 @@ def main(target_news_site: str, base_ymd: str):
                 upload_local_file_to_gcs(local_file_path, date_str=base_ymd)
             else:
                 logger.info(f"skip target file...: '{filename}'")
-    except Exception as e:
+    except Exception:
         err_msg = traceback.format_exc()
         logger.error(err_msg)
         sys.exit(1)
@@ -123,27 +123,27 @@ def main_tweet(base_ymd: str):
                 upload_local_file_to_gcs(local_file_path, date_str=base_ymd)
             else:
                 logger.debug(f"skip target file...: '{filename}'")
-    except Exception as e:
+    except Exception:
         err_msg = traceback.format_exc()
         logger.error(err_msg)
         sys.exit(1)
 
 if __name__ == "__main__":
     import argparse
-    
+
     parser = argparse.ArgumentParser('articles.json 파일 GCS 업로드')
-    
+
     # target_news_site 인자 추가
     parser.add_argument(
         "target_news_site",
-        type=str,        
+        type=str,
         default="zdnet",
         choices=["zdnet", "thelec", "etnews"],
         help="뉴스 수집 사이트 [%(choices)s] default=[%(default)s]",
         metavar='target_news_site',
         nargs='?'
     )
-    
+
     # base_ymd 인자 추가
     parser.add_argument(
         "base_ymd",
@@ -152,7 +152,7 @@ if __name__ == "__main__":
         help="뉴스 데이터 기준 일자 (yyyymmdd), 미입력 시 현재 날짜가 기본값",
         nargs='?'
     )
-    
+
     args = parser.parse_args()
 
     # base_ymd 유효성 검증
@@ -163,4 +163,3 @@ if __name__ == "__main__":
 
     # local_test()
     main(target_news_site=args.target_news_site, base_ymd=args.base_ymd)
-    

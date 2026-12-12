@@ -13,7 +13,7 @@ API ID 와 API 해시는 환경 변수(TELE_API_ID, TELE_API_HASH)가 있으면 
 """
 import os
 import json
-from dataclasses import dataclass, field
+from dataclasses import field, dataclass
 
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession

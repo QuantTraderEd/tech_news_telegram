@@ -8,8 +8,8 @@
 - 이미지 주소는 텔레그램이 발급한 토큰(긴 변 최대 800px)이며, 유효 기간은 공개된 기준이 없습니다.
 - 요청·파싱 실패는 예외 대신 빈 리스트로 돌려주어, 수집 전체가 멈추지 않게 합니다.
 """
-import sys
 import re
+import sys
 import html
 import time
 import logging

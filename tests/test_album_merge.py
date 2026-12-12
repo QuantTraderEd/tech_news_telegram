@@ -11,7 +11,7 @@ pjt_home_path = os.path.abspath(pjt_home_path)
 
 site.addsitedir(pjt_home_path)
 
-from src import album_merge
+from src import album_merge  # noqa: E402
 
 # 단위테스트 실행 커멘드 (텔레그램 접속 없음)
 # pytest -vs tests/test_album_merge.py

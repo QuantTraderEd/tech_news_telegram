@@ -1,6 +1,6 @@
 import os
-import site
 import json
+import site
 import datetime as dt
 
 import pytest

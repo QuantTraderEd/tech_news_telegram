@@ -5,8 +5,8 @@
 #   - 트리거(자동): trigger-tech-news-telegram — GitHub main 브랜치 push (리전 asia-northeast3, 빌드 계정 sa-pvt-pjt-cloudbuild)
 #   - 수동 제출:    gcloud builds submit --config=cloudbuild.yml --region=asia-northeast3 .
 #
-# 파이프라인: Build -> Test(pytest) -> Push(불변 태그 + latest) -> Deploy(불변 태그)
-#   - 이미지 안의 테스트가 실패하면 푸시와 배포를 하지 않습니다. 지난 이미지로 수집이 계속됩니다.
+# 파이프라인: Build -> Test(ruff + pytest) -> Push(불변 태그 + latest) -> Deploy(불변 태그)
+#   - 린트나 테스트가 실패하면 푸시와 배포를 하지 않습니다. 지난 이미지로 수집이 계속됩니다.
 #   - 불변 이미지 태그: _IMAGE_TAG(지정 시) > $SHORT_SHA(트리거 빌드, 짧은 커밋 해시) > manual-$BUILD_ID(수동 제출).
 #     Build 단계가 정해 작업 공간의 .cloudbuild-image-tag 에 적고, Test/Push/Deploy 단계가 읽습니다.
 #     (tech_news_search 의 backend/cloudbuild.yml 과 같은 방식)
@@ -40,20 +40,33 @@ steps:
 
         IMAGE="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}"
         echo "image tag: $${IMAGE_TAG}"
-        docker build -t "$${IMAGE}:$${IMAGE_TAG}" -t "$${IMAGE}:latest" .
+        # 세 번째 태그는 Test 스텝 전용 로컬 이미지(레지스트리 호스트가 없어 푸시되지 않습니다).
+        docker build \
+          -t "$${IMAGE}:$${IMAGE_TAG}" \
+          -t "$${IMAGE}:latest" \
+          -t "${_IMAGE_NAME}:ci-$BUILD_ID" .
 
-  # 2. 이미지 안에서 단위 테스트 (네트워크·GCS·텔레그램 접속 없음)
-  #    코드 폴더는 실행 사용자가 쓸 수 없으므로 pytest 캐시를 끕니다.
+  # 2. 방금 빌드한 런타임 이미지로 린트(ruff)와 단위 테스트(pytest) 실행 (네트워크·GCS·텔레그램 접속 없음)
+  #    ruff 는 운영 이미지 의존성이 아니므로 이 스텝의 /tmp 에만 고정 버전으로 설치합니다.
+  #    pytest 는 운영과 같은 비루트 사용자(app)로 실행하고, 워크스페이스를 오염시키지 않도록 캐시를 끕니다.
   - id: Test
-    name: gcr.io/cloud-builders/docker
+    name: ${_IMAGE_NAME}:ci-$BUILD_ID
     entrypoint: bash
     args:
       - -c
       - |
         set -euo pipefail
-        IMAGE_TAG="$$(cat .cloudbuild-image-tag)"
-        IMAGE="${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO_NAME}/${_IMAGE_NAME}"
-        docker run --rm --entrypoint python "$${IMAGE}:$${IMAGE_TAG}" -m pytest -q -p no:cacheprovider
+        pip install --no-cache-dir --disable-pip-version-check --root-user-action=ignore \
+          --target /tmp/ruff-pkg "ruff==${_RUFF_VERSION}"
+        echo "[Test] ruff check"
+        /tmp/ruff-pkg/bin/ruff check --no-cache --select E,F,I,W --ignore E501 \
+          --line-length 120 --target-version py314 .
+        echo "[Test] pytest"
+        if [ "$$(id -u)" = 0 ]; then
+          runuser -u app -- python -m pytest -q -p no:cacheprovider
+        else
+          python -m pytest -q -p no:cacheprovider
+        fi
 
   # 3. Artifact Registry 로 푸시: 불변 태그를 먼저 올린 뒤 latest 를 옮깁니다.
   - id: Push
@@ -103,6 +116,7 @@ substitutions:
   _JOB_NAME: tech-news-telegram
   _SERVICE_ACCOUNT: sa-pvt-pjt-cloudrun-tntele
   _IMAGE_TAG: '' # 불변 이미지 태그 직접 지정(선택). 비우면 $SHORT_SHA -> manual-$BUILD_ID
+  _RUFF_VERSION: '0.11.11' # Test 스텝 ruff 버전 고정 (tech_news_search 및 로컬 개발 버전과 동일)
 
 options:
   # 트리거에 실행 계정(sa-pvt-pjt-cloudbuild)을 지정하면 로그 위치를 정해야 합니다.
