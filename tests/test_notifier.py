@@ -1,10 +1,10 @@
 import os
-import site
 import json
-import threading
+import site
 import datetime as dt
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
 from types import SimpleNamespace
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 import pytest
 from google.api_core.exceptions import ServiceUnavailable
@@ -14,8 +14,8 @@ pjt_home_path = os.path.abspath(os.path.join(src_path, os.pardir))
 site.addsitedir(pjt_home_path)
 
 from src import notifier  # noqa: E402
-from src.run_lock import LockInfo  # noqa: E402
 from fake_gcs import FakeBucket  # noqa: E402
+from src.run_lock import LockInfo  # noqa: E402
 
 # 단위테스트 실행 커멘드 (GCS·Mattermost 접속 없음, 웹훅은 로컬 HTTP 서버로 확인)
 # pytest -vs tests/test_notifier.py

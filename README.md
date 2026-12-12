@@ -46,8 +46,10 @@ Cloud Run 작업으로 하루 4회(평일은 5회) 자동 실행하며, 수집�
 
 ## 설치
 
+Python 3.14를 사용한다.
+
 ```bash
-python3 -m venv .venv
+python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
@@ -152,16 +154,18 @@ src/
   notifier.py              Mattermost 알림과 보관
   create_session.py        세션 문자열 생성
 tests/                     단위 테스트 (네트워크·GCS·텔레그램 접속 없음)
+ruff.toml                  Python 린트 설정 (ruff, py314)
 Dockerfile, cloudbuild.yml Cloud Run 이미지와 빌드·배포
 ```
 
-## 테스트
+## 테스트·린트
 
 ```bash
 .venv/bin/python -m pytest -q
+ruff check --no-cache --select E,F,I,W --ignore E501 --line-length 120 --target-version py314 .
 ```
 
-테스트는 텔레그램, GCS, 네트워크에 접속하지 않는다. GCS는 `tests/fake_gcs.py`의 대역을, 사진 주소 수집은 `tests/fixtures/`의 HTML을 쓴다.
+테스트는 텔레그램, GCS, 네트워크에 접속하지 않는다. GCS는 `tests/fake_gcs.py`의 대역을, 사진 주소 수집은 `tests/fixtures/`의 HTML을 쓴다. 린트는 `tech_news_search`와 같은 `ruff`(`0.11.11`, `ruff.toml`) 기준을 쓰며, Cloud Build의 `Test` 단계에서 린트와 단위 테스트를 함께 검사한다.
 
 ## 사진 주소 수집을 꺼 둔 이유
 
@@ -171,6 +175,7 @@ Dockerfile, cloudbuild.yml Cloud Run 이미지와 빌드·배포
 
 계획서와 절차서는 `doc/`에 있으며 저장소에는 올리지 않는다.
 
+- `DEV_PLAN_PYTHON_314_UPGRADE_20261212.md`: Python 3.14 업그레이드 및 `ruff` 린트 적용
 - `DEV_PLAN_CLOUD_RUN_BATCH_20261208.md`: Cloud Run 정기 배치
 - `GUIDE_MATTERMOST_ALERT_SETUP_20261208.md`: Mattermost 알림 설정 절차
 - `DEV_PLAN_ALBUM_MERGE_PHOTO_URLS_20261206.md`: 앨범 병합과 사진 주소

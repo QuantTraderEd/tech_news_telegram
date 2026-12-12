@@ -357,6 +357,7 @@ def send_to_mattermost(webhook_url: str, text: str, timeout: float = SEND_TIMEOU
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status = response.status
     except urllib.error.HTTPError as e:
+        e.close()
         raise NotifyError(f"HTTP {e.code}") from None
     except urllib.error.URLError as e:
         raise NotifyError(f"연결 실패: {_scrub(str(e.reason), webhook_url)}") from None

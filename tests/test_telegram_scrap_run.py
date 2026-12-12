@@ -1,10 +1,11 @@
 import os
-import site
 import json
+import site
 import datetime as dt
 from types import SimpleNamespace
 
 import pytest
+from google.api_core.exceptions import ServiceUnavailable
 
 src_path = os.path.dirname(__file__)
 pjt_home_path = os.path.join(src_path, os.pardir)
@@ -12,10 +13,9 @@ pjt_home_path = os.path.abspath(pjt_home_path)
 
 site.addsitedir(pjt_home_path)
 
-import telegram_scrap_run as scrap
-from src.telegram_session import TelegramConfig, TelegramSetupError
-from fake_gcs import FakeBucket
-from google.api_core.exceptions import ServiceUnavailable
+import telegram_scrap_run as scrap  # noqa: E402
+from fake_gcs import FakeBucket  # noqa: E402
+from src.telegram_session import TelegramConfig, TelegramSetupError  # noqa: E402
 
 # 단위테스트 실행 커멘드 (텔레그램·GCS·t.me 접속 없음, config.json 불필요)
 # pytest -vs tests/test_telegram_scrap_run.py
