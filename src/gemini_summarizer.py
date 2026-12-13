@@ -90,18 +90,32 @@ _ERROR_INFO_TYPE = 'type.googleapis.com/google.rpc.ErrorInfo'
 
 # 2026-12-13 맥북 표본 검증(5단계)에서 고침:
 #   첫 줄에 주제·결론(분석 기관, 투자의견·목표주가), 원문에 없는 인과·확정 표현 금지, 단위·기호 원문 표기, 반복 금지.
+# 2026-12-13 GCP VM 검증(7단계)에서 더함:
+#   기업 발표 등을 전하는 글은 원래 말한 쪽을 주어로(자신의 전망·투자의견을 낸 분석 글은 기관명), 투자의견 예시,
+#   모음 글은 소식을 구체적으로, 수치는 가리키는 대상·기간과 함께, 같은 주어 되풀이 금지와 한 줄에 요점 하나,
+#   퍼센트·AI 표기 예시. 그래도 남는 "퍼센트"·"마이너스"·"인공지능" 풀어 쓰기는 응답 정리에서 되돌립니다(restore_symbols).
 # 이전 판 요약은 본문이 같으면 이어 붙이므로, 프롬프트를 고치면 새 글(또는 본문이 바뀐 글)부터 적용됩니다.
 PROMPT_TEMPLATE = """다음은 텔레그램 투자·기술 채널의 게시글이다. 핵심 내용을 한국어 세 줄로 요약하라.
 - 첫 줄에는 글의 주제와 결론을 쓴다. 제목이 있으면 제목이 말하는 핵심을 빠뜨리지 않는다.
-- 증권사·기관의 분석이면 첫 줄에 기관명과 대상 기업을 쓰고, 투자의견과 목표주가가 있으면 함께 쓴다.
+- 증권사·기관이 자신의 전망·추정치·투자의견을 낸 분석 글이면 첫 줄에 기관명과 대상 기업을 쓰고, \
+투자의견(매수, 비중확대 등)과 목표주가가 있으면 함께 쓴다.
+- 기업의 실적 발표·공시·컨퍼런스콜, 기사, 다른 사람의 글을 전하는 글이면 원래 말한 기업·기관·사람을 주어로 쓴다. \
+글머리에 증권사나 채널 이름이 있어도 그쪽이 말하거나 발표한 것처럼 쓰지 않는다. \
+원래 말한 쪽이 글 끝의 출처 표기에만 있어도 그 이름을 쓴다. \
+예: "A사, 3분기 매출 …"로 쓰고 "○○증권, A사 실적 발표"로 쓰지 않는다.
 - 나머지 두 줄에는 결론을 뒷받침하는 가장 중요한 근거나 수치를 쓴다.
+- 여러 소식을 모은 글(뉴스 모음, 시황 정리 등)이면 위의 첫 줄·나머지 두 줄 규칙 대신, \
+가장 중요한 소식 세 가지를 한 줄에 하나씩 구체적으로 쓴다. "동향 요약"처럼 내용 없는 줄은 쓰지 않는다.
+- 수치는 원문에서 그 수치가 가리키는 대상·기간과 함께 쓴다. 서로 다른 대상이나 연도의 수치·내용을 한 문장으로 합치지 않는다.
+- 첫 줄에 쓴 주어를 나머지 두 줄에서 되풀이하지 않는다. 한 줄에는 요점 하나만 쓴다.
 - 각 줄은 명사형으로 끝나는 개조식으로 쓴다. 예: "HBM 수요 증가로 하반기 실적 개선 전망"
 - 각 줄은 80자 안팎을 넘기지 않는다.
 - 세 줄에 같은 내용을 되풀이하지 않는다.
 - 게시글에 있는 내용만 쓰고, 추측이나 평가, 원문에 없는 인과관계를 더하지 않는다.
 - 예정·전망·추정은 확정된 사실처럼 쓰지 않는다.
-- 숫자, 단위와 기호(%, $ 등), 날짜, 기업명, 종목명, 제품명은 원문 표기 그대로 쓴다.
-- 인사말, 채널 홍보, 출처와 링크, 면책 문구는 넣지 않는다.
+- 숫자, 단위와 기호(%, $ 등), 날짜, 기업명, 종목명, 제품명은 원문 표기 그대로 쓴다. \
+예: "44%"를 "44퍼센트"로, "AI"를 "인공지능"으로 바꾸지 않는다.
+- 인사말, 채널 홍보, 출처 표기와 링크, 면책 문구는 넣지 않는다.
 - 원문이 한국어가 아니어도 한국어로 쓴다.
 
 게시글:
@@ -120,6 +134,18 @@ RESPONSE_JSON_SCHEMA = {
 # 문장 앞의 불렛 기호나 번호: "- ", "* ", "• ", "· ", "1. ", "2) " 등.
 # 숫자 앞의 "-"(예: "-3.2% 하락")나 소수점(예: "3.5% 상승")은 내용이므로 지우지 않습니다.
 _LEADING_BULLET = re.compile(r'^(?:[•·‣◦▪▫●○■□]+\s*|[-*–—]+(?![\d.])\s*|\d{1,2}[.)]\s+)')
+
+# 원문이 "44%", "-7%", "AI" 로 쓴 것을 모델이 "44퍼센트", "마이너스 7퍼센트", "인공지능" 으로 풀어 쓰는 경우가 있습니다.
+# 프롬프트로 막히지 않아(7단계 검증) 응답을 정리할 때 되돌립니다. 원문에 그 낱말이 있으면 원문 표기이므로 두고,
+# 숫자가 붙지 않은 낱말(예: "마이너스 성장")은 바꾸지 않습니다.
+_PERCENT_POINT_WORD = re.compile(r'(\d)\s*퍼센트\s*포인트')
+_PERCENT_WORD = re.compile(r'(\d)\s*퍼센트')
+_MINUS_WORD = re.compile(r'마이너스\s*(?=\d[\d,.]*\s*%)')
+# "인공지능" 은 받침이 있어 뒤 조사가 "AI" 와 다릅니다. 맞출 수 있는 조사(을·은·이·과·으로)는 바꿔 붙이고,
+# 그 밖의 한글이 바로 이어지면(예: "인공지능이다", "인공지능의") 어색해지지 않도록 그대로 둡니다.
+_AI_WORD = '인공지능'
+_AI_WORD_WITH_PARTICLE = re.compile(r'인공지능(으로|을|은|과|이)?(?![가-힣])')
+_AI_PARTICLES = {'으로': '로', '을': '를', '은': '는', '과': '와', '이': '가'}
 
 
 class SummarizerSetupError(Exception):
@@ -203,11 +229,27 @@ def _clean_line(line: str) -> str:
     return _LEADING_BULLET.sub('', line, count=1).strip()
 
 
-def parse_summary(response_text: str) -> str:
+def restore_symbols(line: str, source_text: str) -> str:
+    """
+    원문에 없는 "N퍼센트", "N퍼센트포인트", "마이너스 N%" 를 원문 표기인 "N%", "N%p", "-N%" 로 되돌립니다.
+    원문이 "AI" 라고 쓰고 "인공지능" 은 쓰지 않았으면 "인공지능" 을 "AI" 로 되돌립니다.
+    """
+    if '퍼센트' not in source_text:
+        line = _PERCENT_POINT_WORD.sub(r'\1%p', line)
+        line = _PERCENT_WORD.sub(r'\1%', line)
+    if '마이너스' not in source_text:
+        line = _MINUS_WORD.sub('-', line)
+    if _AI_WORD not in source_text and 'AI' in source_text:
+        line = _AI_WORD_WITH_PARTICLE.sub(lambda m: 'AI' + _AI_PARTICLES.get(m.group(1), ''), line)
+    return line
+
+
+def parse_summary(response_text: str, source_text: str = None) -> str:
     """
     Gemini 응답(JSON 문자열 배열)을 저장 형식 "- 문장1\\n- 문장2\\n- 문장3" 으로 바꿉니다.
 
     문장마다 앞뒤 공백과 불렛 기호를 지우고 빈 문장은 뺍니다. 3개를 넘으면 앞의 3개를 씁니다.
+    source_text(원문)를 주면 원문에 없는 "퍼센트"·"마이너스"·"인공지능" 표기를 원문 표기로 되돌립니다(restore_symbols).
     :raises SummaryFormatError: JSON 배열이 아니거나 남은 문장이 3개보다 적은 경우
     """
     try:
@@ -217,6 +259,8 @@ def parse_summary(response_text: str) -> str:
     if not isinstance(items, list):
         raise SummaryFormatError(f'응답이 배열이 아닙니다: {type(items).__name__}')
     lines = [line for line in (_clean_line(item) for item in items if isinstance(item, str)) if line]
+    if isinstance(source_text, str):
+        lines = [restore_symbols(line, source_text) for line in lines]
     if len(lines) < SUMMARY_LINE_COUNT:
         raise SummaryFormatError(f'요약 문장이 {len(lines)}개입니다 ({SUMMARY_LINE_COUNT}개 필요)')
     return '\n'.join(f'- {line}' for line in lines[:SUMMARY_LINE_COUNT])
@@ -419,7 +463,7 @@ class GeminiSummarizer:
                     logger.error(f'Gemini 응답에 텍스트가 없습니다: {detail}')
                     return result(SummaryStatus.FAILED, reason=f'응답에 텍스트 없음 ({detail})')
                 try:
-                    return result(SummaryStatus.OK, summary=parse_summary(response_text))
+                    return result(SummaryStatus.OK, summary=parse_summary(response_text, text))
                 except SummaryFormatError as e:
                     logger.error(f'Gemini 응답 형식 오류: {e}')
                     return result(SummaryStatus.FAILED, reason=f'형식 오류 ({e})')

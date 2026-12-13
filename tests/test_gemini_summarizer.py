@@ -125,6 +125,52 @@ def test_parse_summary_keeps_leading_numbers_that_are_not_bullets():
     assert gs.parse_summary(json.dumps(['1. 가', '2) 나', '-다'], ensure_ascii=False)) == '- 가\n- 나\n- 다'
 
 
+def test_parse_summary_restores_percent_and_minus_symbols_when_source_uses_symbols():
+    source = '매출 +44% 증가, 2년 수익률 -7%, 마진 3%p 개선'
+    text = json.dumps(['매출 44퍼센트 증가', '2년 마이너스 7퍼센트 전망', '마진 3 퍼센트포인트 개선'], ensure_ascii=False)
+
+    assert gs.parse_summary(text, source) == '- 매출 44% 증가\n- 2년 -7% 전망\n- 마진 3%p 개선'
+
+
+def test_parse_summary_keeps_words_when_source_uses_them_or_no_source():
+    text = json.dumps(['매출 44퍼센트 증가', '수익률 마이너스 7% 전망', '마이너스 성장 우려'], ensure_ascii=False)
+    expected = '- 매출 44퍼센트 증가\n- 수익률 마이너스 7% 전망\n- 마이너스 성장 우려'
+
+    assert gs.parse_summary(text, '매출이 44퍼센트 늘고 수익률은 마이너스 7%') == expected
+    assert gs.parse_summary(text) == expected
+    # 숫자가 붙지 않은 낱말은 원문에 없어도 바꾸지 않습니다
+    assert gs.parse_summary(text, '수익률 -7%')[-len('- 마이너스 성장 우려'):] == '- 마이너스 성장 우려'
+
+
+def test_parse_summary_restores_ai_when_source_writes_ai():
+    text = json.dumps(['인공지능 도구 사용 확대', '인공지능 기반 추천 이동', '결제 생태계 변화'], ensure_ascii=False)
+
+    assert gs.parse_summary(text, '구매자의 44%가 AI 도구 사용') == '- AI 도구 사용 확대\n- AI 기반 추천 이동\n- 결제 생태계 변화'
+    # 원문이 "인공지능" 이라고 썼거나 "AI" 가 없으면 그대로 둡니다
+    assert gs.parse_summary(text, '인공지능(AI) 도구 사용').startswith('- 인공지능 도구')
+    assert gs.parse_summary(text, '머신러닝 도구 사용').startswith('- 인공지능 도구')
+
+
+def test_restore_ai_adjusts_particles_and_skips_unknown_endings():
+    source = 'AI 도구 사용 확대'
+
+    assert gs.restore_symbols('인공지능을 활용한 추천', source) == 'AI를 활용한 추천'
+    assert gs.restore_symbols('인공지능이 바꾸는 결제와 인공지능은 물론', source) == 'AI가 바꾸는 결제와 AI는 물론'
+    assert gs.restore_symbols('인공지능과 클라우드, 인공지능으로 이동', source) == 'AI와 클라우드, AI로 이동'
+    assert gs.restore_symbols('생성형 인공지능, 인공지능 기반', source) == '생성형 AI, AI 기반'
+    # 조사를 맞출 수 없는 경우(서술격 조사, 다른 조사, 붙은 낱말)는 그대로 둡니다
+    assert gs.restore_symbols('핵심은 인공지능이다', source) == '핵심은 인공지능이다'
+    assert gs.restore_symbols('인공지능의 확산', source) == '인공지능의 확산'
+
+
+def test_summarize_restores_percent_symbol_from_post_text():
+    summarizer, _, _ = make([ok_response(('EPS 332퍼센트 급증', '2027년 50퍼센트 추가 성장', '목표치 상향'))])
+
+    result = summarizer.summarize('2026년 EPS +332% 급증 후 2027년 +50% 추가 성장 전망. ' * 30)
+
+    assert result.summary == '- EPS 332% 급증\n- 2027년 50% 추가 성장\n- 목표치 상향'
+
+
 @pytest.mark.parametrize('text', [
     '["하나", "둘"]',                 # 3개 미만
     '["하나", "  ", "- ", "넷"]',     # 정리하고 나면 3개 미만
@@ -341,6 +387,10 @@ def test_request_uses_model_prompt_and_json_schema_without_sdk_retry():
     assert call['model'] == 'gemini-3.5-flash-lite'
     assert '게시글:\n---\nHBM 증설 계획 정리\n---' in call['contents']
     assert '명사형으로 끝나는 개조식' in call['contents']
+    # 7단계(GCP VM) 검증에서 더한 규칙: 원래 말한 쪽을 주어로, 모음 글은 소식을 구체적으로, 수치는 가리키는 대상과 함께
+    assert '원래 말한 기업·기관·사람을 주어로' in call['contents'] and '자신의 전망·추정치·투자의견을 낸 분석 글' in call['contents']
+    assert '여러 소식을 모은 글' in call['contents']
+    assert '그 수치가 가리키는 대상·기간과 함께' in call['contents']
     assert config.http_options.retry_options.attempts == 1
     assert config.automatic_continuation is False
     assert config.response_mime_type == 'application/json'
