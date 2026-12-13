@@ -21,7 +21,7 @@ from src.gemini_summarizer import SummaryResult, SummaryStatus  # noqa: E402
 # pytest -vs tests/test_telegram_post_summary.py
 
 BLOB = 'news_data/20261201/telegram_bornlupin_20261201.json'
-SUMMARY = '- 첫째 요점\n- 둘째 요점\n- 셋째 요점'
+SUMMARY = '* 첫째 요점\n* 둘째 요점\n* 셋째 요점'
 
 
 def long_text(tag: str = '', length: int = 1000) -> str:
@@ -59,7 +59,7 @@ class FakeSummarizer:
         if self.results:
             result = self.results.pop(0)
         else:
-            result = SummaryResult(SummaryStatus.OK, summary=f'- 요약 {len(self.calls)}\n- 둘\n- 셋',
+            result = SummaryResult(SummaryStatus.OK, summary=f'* 요약 {len(self.calls)}\n* 둘\n* 셋',
                                    attempts=1, elapsed=1.0)
         self.clock.now += result.elapsed
         return result
@@ -222,7 +222,7 @@ def test_summarizes_only_pending_targets_and_marks_changed_files():
     stats = tps.summarize_pending([done, todo], summarizer, time_limit=420)
 
     assert [call['text'] for call in summarizer.calls] == [long_text('b')]
-    assert todo.entries[0]['summary'] == '- 요약 1\n- 둘\n- 셋'
+    assert todo.entries[0]['summary'] == '* 요약 1\n* 둘\n* 셋'
     assert todo.changed and not done.changed
     assert (stats.targets, stats.reused, stats.summarized, stats.deferred, stats.failed) == (2, 1, 1, 0, 0)
     assert stats.calls == 1 and stats.durations == [1.0]
@@ -381,8 +381,8 @@ def test_tool_writes_summaries_to_output_and_keeps_inputs(tmp_path, inputs):
     assert [open(path, 'rb').read() for path in inputs] == before
     first = read_json(out / 'telegram_bornlupin_20261130.json')
     second = read_json(out / 'telegram_aethersemiconductor_20261201.json')
-    assert first[0]['summary'].startswith('- 요약') and first[1]['summary'] is None
-    assert second[0]['summary'] is None and second[1]['summary'].startswith('- 요약')
+    assert first[0]['summary'].startswith('* 요약') and first[1]['summary'] is None
+    assert second[0]['summary'] is None and second[1]['summary'].startswith('* 요약')
     assert len(summarizer.calls) == 2
 
 

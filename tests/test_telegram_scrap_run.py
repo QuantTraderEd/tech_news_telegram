@@ -229,7 +229,7 @@ class FakeSummarizer:
                            'disconnected': getattr(self.client, 'disconnected', None)})
         if self.results:
             return self.results.pop(0)
-        return SummaryResult(SummaryStatus.OK, summary=f'- 요약 {len(self.calls)}\n- 둘\n- 셋', attempts=1, elapsed=1.0)
+        return SummaryResult(SummaryStatus.OK, summary=f'* 요약 {len(self.calls)}\n* 둘\n* 셋', attempts=1, elapsed=1.0)
 
 
 @pytest.fixture
@@ -696,7 +696,7 @@ def test_batch_run_id():
 
 # --- 긴 게시글 요약: 이어 붙이기와 요약 단계 ---
 
-SUMMARY = '- 첫째 요점\n- 둘째 요점\n- 셋째 요점'
+SUMMARY = '* 첫째 요점\n* 둘째 요점\n* 셋째 요점'
 
 
 def long_entry(entry_id, tag='', **extra):
@@ -737,7 +737,7 @@ def test_summary_runs_after_disconnect_and_only_changed_file_is_saved_again(runn
     # 수집 단계 판: 모든 항목에 summary 키가 있고 값은 null
     assert all('summary' in entry and entry['summary'] is None for _, data in saves[:2] for entry in data)
     # 요약 단계 판: 대상 글만 요약
-    assert saves[2][1][0]['summary'] == '- 요약 1\n- 둘\n- 셋' and saves[2][1][1]['summary'] is None
+    assert saves[2][1][0]['summary'] == '* 요약 1\n* 둘\n* 셋' and saves[2][1][1]['summary'] is None
     assert [os.path.basename(c.kwargs['local_file_path']) for c in runner.upload.call_args_list] == [
         'telegram_bumgore_20261208.json', 'telegram_bornlupin_20261208.json', 'telegram_bornlupin_20261208.json']
     stats = outcome.result.summary_stats
