@@ -2,7 +2,7 @@
 # doc/DEV_PLAN_CLOUD_RUN_BATCH_20261208.md "컨테이너 이미지" 참고
 #
 # 실행에 필요한 값은 모두 환경 변수로 받습니다. (Cloud Run 작업이 Secret Manager 에서 넣어 줌)
-#   TELE_API_ID, TELE_API_HASH, TELE_SESSION(세션 문자열), MATTERMOST_WEBHOOK_URL
+#   TELE_API_ID, TELE_API_HASH, TELE_SESSION(세션 문자열), MATTERMOST_WEBHOOK_URL, GEMINI_API_KEY(긴 게시글 요약)
 # 이미지에는 config.json, 세션 파일, 수집 데이터를 넣지 않습니다. (.dockerignore)
 
 FROM python:3.14-slim

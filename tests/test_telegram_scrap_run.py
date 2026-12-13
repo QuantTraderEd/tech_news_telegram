@@ -1,7 +1,10 @@
 import os
+import sys
+import copy
 import json
 import site
 import datetime as dt
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +19,7 @@ site.addsitedir(pjt_home_path)
 import telegram_scrap_run as scrap  # noqa: E402
 from fake_gcs import FakeBucket  # noqa: E402
 from src.telegram_session import TelegramConfig, TelegramSetupError  # noqa: E402
+from src.gemini_summarizer import SummaryResult, SummaryStatus, SummarizerSetupError  # noqa: E402
 
 # 단위테스트 실행 커멘드 (텔레그램·GCS·t.me 접속 없음, config.json 불필요)
 # pytest -vs tests/test_telegram_scrap_run.py
@@ -196,9 +200,42 @@ def test_resolve_target_dates_rejects_bad_input(date_str, recent_days):
 
 # --- main: 공통 대역 ---
 
+@pytest.fixture(autouse=True)
+def no_real_gcs_or_gemini(mocker):
+    """실제 GCS 클라이언트와 Gemini 요약기를 만들지 못하게 막습니다. 필요한 테스트는 대역으로 바꿔 씁니다."""
+    def forbidden(*args, **kwargs):
+        raise AssertionError('단위 테스트에서 실제 GCS 클라이언트나 Gemini 요약기를 만들면 안 됩니다')
+
+    mocker.patch.object(scrap, 'default_bucket', side_effect=forbidden)
+    mocker.patch.object(scrap, 'create_summarizer', side_effect=forbidden)
+
+
+class FakeSummarizer:
+    """
+    GeminiSummarizer 대역: 정해 둔 결과를 차례로 돌려주고, 없으면 성공합니다.
+    부를 때 텔레그램 연결 상태를 기록합니다.
+    """
+
+    def __init__(self, client=None, results=()):
+        self.client = client
+        self.results = list(results)
+        self.calls = []
+
+    def clock(self):
+        return 0.0
+
+    def summarize(self, text, deadline=None):
+        self.calls.append({'text': text, 'deadline': deadline,
+                           'disconnected': getattr(self.client, 'disconnected', None)})
+        if self.results:
+            return self.results.pop(0)
+        return SummaryResult(SummaryStatus.OK, summary=f'- 요약 {len(self.calls)}\n- 둘\n- 셋', attempts=1, elapsed=1.0)
+
+
 @pytest.fixture
-def runner(mocker, monkeypatch):
+def runner(mocker, monkeypatch, tmp_path):
     monkeypatch.delenv('TELE_SESSION', raising=False)   # 수동 실행 경로로 고정
+    monkeypatch.setattr(scrap, 'OUTPUT_DIR', str(tmp_path / 'data'))   # 이전 판(로컬)을 저장소 data/ 에서 읽지 않도록
     client = FakeClient()
     load = mocker.patch.object(scrap, 'load_config', return_value=FILE_CONFIG)
     create = mocker.patch.object(scrap, 'create_client', return_value=client)
@@ -206,7 +243,13 @@ def runner(mocker, monkeypatch):
     save = mocker.patch.object(scrap, 'save_to_json')
     upload = mocker.patch.object(scrap, 'upload_local_file_to_gcs', return_value=0)
     mocker.patch.object(scrap, 'utc_today', return_value=dt.date(2026, 12, 8))
-    return SimpleNamespace(client=client, load=load, create=create, fetch=fetch_mock, save=save, upload=upload)
+    bucket = FakeBucket()
+    default_bucket = mocker.patch.object(scrap, 'default_bucket', return_value=bucket)
+    summarizer = FakeSummarizer(client)
+    create_summarizer = mocker.patch.object(scrap, 'create_summarizer', return_value=summarizer)
+    return SimpleNamespace(client=client, load=load, create=create, fetch=fetch_mock, save=save, upload=upload,
+                           bucket=bucket, default_bucket=default_bucket, summarizer=summarizer,
+                           create_summarizer=create_summarizer)
 
 
 def fetched(fetch_mock):
@@ -649,3 +692,245 @@ def test_batch_run_id():
     assert scrap.batch_run_id({**BATCH_ENV, 'CLOUD_RUN_TASK_ATTEMPT': '1'}) == ('tech-news-telegram-x7k2p', 1)
     run_id, attempt = scrap.batch_run_id({'CLOUD_RUN_TASK_ATTEMPT': 'x'})
     assert run_id.startswith('local-') and attempt == 0
+
+
+# --- 긴 게시글 요약: 이어 붙이기와 요약 단계 ---
+
+SUMMARY = '- 첫째 요점\n- 둘째 요점\n- 셋째 요점'
+
+
+def long_entry(entry_id, tag='', **extra):
+    """URL 을 뺀 본문이 1,000자 이상인 요약 대상 항목"""
+    entry = {'id': entry_id, 'date': '2026-12-08T01:00:00+00:00', 'text': tag + '가' * 1000}
+    entry.update(extra)
+    return entry
+
+
+def fetch_by_channel(posts):
+    """채널마다 호출할 때마다 새 항목 리스트를 돌려주는 fetch 대역. 지정하지 않은 채널은 짧은 글 하나입니다."""
+    def fake(client, channel, channel_url, date_str, **kwargs):
+        return copy.deepcopy(posts.get(channel_url, [{'id': 1, 'text': '짧은 글'}]))
+    return fake
+
+
+def snapshot_saves(runner):
+    """save_to_json 호출마다 (파일 이름, 그때의 항목 복사본)을 남깁니다."""
+    saves = []
+    runner.save.side_effect = lambda data, path: saves.append((os.path.basename(path), copy.deepcopy(data)))
+    return saves
+
+
+def run_execute(argv) -> scrap.RunOutcome:
+    return scrap.execute(scrap.parse_args(argv))
+
+
+def test_summary_runs_after_disconnect_and_only_changed_file_is_saved_again(runner):
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2, 'a'), {'id': 1, 'text': '짧은 글'}]})
+    saves = snapshot_saves(runner)
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin', 'bumgore'])
+
+    assert outcome.exit_code == 0
+    assert len(runner.summarizer.calls) == 1 and runner.summarizer.calls[0]['disconnected'] is True
+    assert [name for name, _ in saves] == ['telegram_bumgore_20261208.json', 'telegram_bornlupin_20261208.json',
+                                           'telegram_bornlupin_20261208.json']
+    # 수집 단계 판: 모든 항목에 summary 키가 있고 값은 null
+    assert all('summary' in entry and entry['summary'] is None for _, data in saves[:2] for entry in data)
+    # 요약 단계 판: 대상 글만 요약
+    assert saves[2][1][0]['summary'] == '- 요약 1\n- 둘\n- 셋' and saves[2][1][1]['summary'] is None
+    assert [os.path.basename(c.kwargs['local_file_path']) for c in runner.upload.call_args_list] == [
+        'telegram_bumgore_20261208.json', 'telegram_bornlupin_20261208.json', 'telegram_bornlupin_20261208.json']
+    stats = outcome.result.summary_stats
+    assert (stats.targets, stats.reused, stats.summarized, stats.calls) == (1, 0, 1, 1)
+
+
+def test_gcs_previous_summary_is_carried_over_without_gemini(runner):
+    runner.bucket.put('news_data/20261208/telegram_bornlupin_20261208.json',
+                      json.dumps([long_entry(2, 'a', summary=SUMMARY, views=1)], ensure_ascii=False))
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2, 'a', views=99)]})
+    saves = snapshot_saves(runner)
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin'])
+
+    assert outcome.exit_code == 0
+    assert len(saves) == 1 and saves[0][1][0]['summary'] == SUMMARY and saves[0][1][0]['views'] == 99
+    runner.create_summarizer.assert_not_called()
+    assert runner.upload.call_count == 1
+    stats = outcome.result.summary_stats
+    assert (stats.targets, stats.reused, stats.summarized, stats.calls) == (1, 1, 0, 0)
+
+
+def test_changed_text_is_summarized_again(runner):
+    runner.bucket.put('news_data/20261208/telegram_bornlupin_20261208.json',
+                      json.dumps([long_entry(2, 'old', summary=SUMMARY)], ensure_ascii=False))
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2, 'new')]})
+
+    run_execute(['20261208', '--channels', 'bornlupin'])
+
+    assert [call['text'] for call in runner.summarizer.calls] == [long_entry(2, 'new')['text']]
+
+
+def test_gcs_previous_read_error_fails_channel_date_without_saving(runner):
+    def gcs_down(op, name):
+        if op == 'download':
+            raise ServiceUnavailable('gcs down')
+
+    runner.bucket.hooks.append(gcs_down)
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2)]})
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin', 'bumgore'])
+
+    assert outcome.exit_code == 1
+    assert len(outcome.result.failures) == 2
+    assert all('이전 판을 GCS 에서 읽지 못했습니다 (ServiceUnavailable' in item.error
+               for item in outcome.result.failures)
+    runner.save.assert_not_called()
+    runner.upload.assert_not_called()
+    runner.create_summarizer.assert_not_called()
+
+
+def test_no_upload_reads_local_previous_and_creates_no_gcs_client(runner):
+    path = scrap.output_path('bornlupin', '20261208')
+    os.makedirs(os.path.dirname(path))
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump([long_entry(2, 'a', summary=SUMMARY)], f, ensure_ascii=False)
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2, 'a'), long_entry(3, 'b')]})
+    saves = snapshot_saves(runner)
+
+    assert scrap.main(['20261208', '--channels', 'bornlupin', '--no-upload-gcs']) == 0
+
+    runner.default_bucket.assert_not_called()
+    runner.upload.assert_not_called()
+    assert saves[0][1][0]['summary'] == SUMMARY
+    assert [call['text'] for call in runner.summarizer.calls] == [long_entry(3, 'b')['text']]
+
+
+def test_no_summary_carries_over_but_does_not_call_gemini(runner):
+    runner.bucket.put('news_data/20261208/telegram_bornlupin_20261208.json',
+                      json.dumps([long_entry(2, 'a', summary=SUMMARY)], ensure_ascii=False))
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2, 'a'), long_entry(3, 'b')]})
+    saves = snapshot_saves(runner)
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin', '--no-summary'])
+
+    assert outcome.exit_code == 0
+    runner.create_summarizer.assert_not_called()
+    assert len(saves) == 1 and [e['summary'] for e in saves[0][1]] == [SUMMARY, None]
+    stats = outcome.result.summary_stats
+    assert (stats.reused, stats.deferred, stats.calls) == (1, 1, 0) and not stats.stopped
+
+
+def test_summary_stop_does_not_change_exit_code_or_collected_files(runner):
+    runner.summarizer.results = [SummaryResult(SummaryStatus.STOPPED, reason='인증 오류 (403 PERMISSION_DENIED)',
+                                               attempts=1, elapsed=1.0)]
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2), long_entry(3)]})
+    saves = snapshot_saves(runner)
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin'])
+
+    assert outcome.exit_code == 0 and outcome.result.ok
+    assert len(saves) == 1 and runner.upload.call_count == 1   # 다시 저장할 파일 없음
+    stats = outcome.result.summary_stats
+    assert stats.stop_reason == '인증 오류 (403 PERMISSION_DENIED)' and stats.deferred == 2
+
+
+def test_missing_api_key_skips_summary_and_counts_as_stop(runner):
+    runner.create_summarizer.side_effect = SummarizerSetupError('API 키가 없습니다.')
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2)]})
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin'])
+
+    assert outcome.exit_code == 0
+    stats = outcome.result.summary_stats
+    assert stats.stop_reason == '요약을 시작하지 못함: API 키가 없습니다.' and stats.deferred == 1
+
+
+def test_no_pending_post_needs_no_api_key(runner):
+    runner.create_summarizer.side_effect = SummarizerSetupError('API 키가 없습니다.')
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin'])
+
+    runner.create_summarizer.assert_not_called()
+    assert not outcome.result.summary_stats.stopped
+
+
+def test_resave_failure_keeps_exit_code(runner):
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2)]})
+    runner.upload.side_effect = [0, RuntimeError('503 Service Unavailable')]
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin'])
+
+    assert outcome.exit_code == 0 and outcome.result.summary_stats.summarized == 1
+    assert runner.upload.call_count == 2
+
+
+def test_summary_phase_error_does_not_change_exit_code(runner, mocker):
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2)]})
+    mocker.patch.object(scrap, 'summarize_pending', side_effect=KeyError('bug'))
+
+    outcome = run_execute(['20261208', '--channels', 'bornlupin'])
+
+    assert outcome.exit_code == 0
+    assert outcome.result.summary_stats.stop_reason == "요약 단계 오류: KeyError: 'bug'"
+
+
+def test_summary_time_limit_option_sets_deadline(runner):
+    runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2)]})
+
+    scrap.main(['20261208', '--channels', 'bornlupin', '--summary-time-limit', '30'])
+
+    assert runner.summarizer.calls[0]['deadline'] == 30.0
+
+
+def test_negative_summary_time_limit_exits_1_without_connecting(runner):
+    assert scrap.main(['20261208', '--summary-time-limit', '-1']) == 1
+
+    runner.create.assert_not_called()
+
+
+def test_reposts_collected_with_include_reposts_are_not_summarized(runner):
+    runner.fetch.side_effect = fetch_by_channel({'aethersemiconductor': [long_entry(26657, 'new'),
+                                                                         long_entry(26656, 'old')]})
+
+    run_execute(['--date', '20261106', '--channels', 'aethersemiconductor', '--include-reposts'])
+
+    assert [call['text'] for call in runner.summarizer.calls] == [long_entry(26657, 'new')['text']]
+
+
+def test_import_reads_no_api_key_and_creates_no_gcs_client():
+    # 새 프로세스에서 키를 비우고 config.json 을 열지 못하게 한 뒤 import 합니다. (run_date_range.sh --list-channels 등)
+    code = (
+        "import builtins\n"
+        "real_open = builtins.open\n"
+        "def guarded_open(file, *args, **kwargs):\n"
+        "    assert 'config.json' not in str(file), 'config.json opened on import'\n"
+        "    return real_open(file, *args, **kwargs)\n"
+        "builtins.open = guarded_open\n"
+        "import telegram_scrap_run as scrap\n"
+        "assert scrap.default_bucket.cache_info().currsize == 0\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != 'GEMINI_API_KEY'}
+
+    completed = subprocess.run([sys.executable, '-c', code], cwd=pjt_home_path, env=env,
+                               capture_output=True, text=True, timeout=60)
+
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_batch_summary_stop_is_notified_once_then_recovery(batch):
+    summarizer = batch.runner.summarizer
+    batch.runner.fetch.side_effect = fetch_by_channel({'bornlupin': [long_entry(2)]})
+    argv = ['20261208', '--channels', 'bornlupin']
+
+    summarizer.results = [SummaryResult(SummaryStatus.STOPPED, reason='인증 오류 (403 PERMISSION_DENIED)', attempts=1)]
+    assert batch.run(argv) == 0
+    summarizer.results = [SummaryResult(SummaryStatus.STOPPED, reason='인증 오류 (403 PERMISSION_DENIED)', attempts=1)]
+    assert batch.run(argv) == 0
+    assert batch.run(argv) == 0
+
+    assert len(batch.sent) == 2
+    assert batch.sent[0].startswith('#### 🛑 텔레그램 수집 요약 중단 (2026-12-09 08:00 KST)')
+    assert '- 사유: 인증 오류 (403 PERMISSION_DENIED)' in batch.sent[0]
+    assert batch.sent[1].startswith('#### ✅ 텔레그램 수집 요약 복구')
+    assert batch_state(batch.bucket)['summary_state']['status'] == 'ok'
+    batch.runner.default_bucket.assert_not_called()   # 배치는 잠금 버킷으로 이전 판을 읽음
