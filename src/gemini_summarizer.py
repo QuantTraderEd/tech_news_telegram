@@ -55,6 +55,7 @@ GEMINI_MODEL = 'gemini-3.5-flash-lite'
 
 SUMMARY_INPUT_MAX_CHARS = 8000    # 본문이 이보다 길면 앞부분만 보냅니다. 비정상적으로 긴 병합 글의 비용을 묶습니다
 SUMMARY_LINE_COUNT = 3
+SUMMARY_BULLET = '*'              # 저장 형식에서 요약 줄 앞에 붙이는 불릿 기호: "* 문장1\n* 문장2\n* 문장3"
 
 GEMINI_CALL_TIME_LIMIT = 60.0     # 호출 한 번에 쓰는 총 시간(초): 응답 대기 + 재시도 대기
 GEMINI_MAX_ATTEMPTS = 3           # 최초 호출을 포함한 최대 시도 횟수
@@ -166,7 +167,7 @@ class SummaryStatus(enum.Enum):
 @dataclass(frozen=True)
 class SummaryResult:
     status: SummaryStatus
-    summary: str = None      # status 가 OK 일 때만 있습니다: "- 문장1\n- 문장2\n- 문장3"
+    summary: str = None      # status 가 OK 일 때만 있습니다: "* 문장1\n* 문장2\n* 문장3"
     reason: str = ''         # 실패·중단·보류 사유 (로그와 알림용)
     attempts: int = 0        # Gemini 에 보낸 요청 수
     elapsed: float = 0.0     # summarize 에서 쓴 시간(초). 응답 대기와 재시도 대기를 포함합니다
@@ -246,7 +247,8 @@ def restore_symbols(line: str, source_text: str) -> str:
 
 def parse_summary(response_text: str, source_text: str = None) -> str:
     """
-    Gemini 응답(JSON 문자열 배열)을 저장 형식 "- 문장1\\n- 문장2\\n- 문장3" 으로 바꿉니다.
+    Gemini 응답(JSON 문자열 배열)을 저장 형식 "* 문장1\\n* 문장2\\n* 문장3" 으로 바꿉니다.
+    줄 앞 불릿 기호는 SUMMARY_BULLET 입니다.
 
     문장마다 앞뒤 공백과 불렛 기호를 지우고 빈 문장은 뺍니다. 3개를 넘으면 앞의 3개를 씁니다.
     source_text(원문)를 주면 원문에 없는 "퍼센트"·"마이너스"·"인공지능" 표기를 원문 표기로 되돌립니다(restore_symbols).
@@ -263,7 +265,7 @@ def parse_summary(response_text: str, source_text: str = None) -> str:
         lines = [restore_symbols(line, source_text) for line in lines]
     if len(lines) < SUMMARY_LINE_COUNT:
         raise SummaryFormatError(f'요약 문장이 {len(lines)}개입니다 ({SUMMARY_LINE_COUNT}개 필요)')
-    return '\n'.join(f'- {line}' for line in lines[:SUMMARY_LINE_COUNT])
+    return '\n'.join(f'{SUMMARY_BULLET} {line}' for line in lines[:SUMMARY_LINE_COUNT])
 
 
 def _error_body(exc) -> dict:
