@@ -1,10 +1,12 @@
 import os
 import sys
+import json
 import site
 import logging
 
 import pytz
 from google.cloud import storage
+from google.api_core.exceptions import NotFound
 
 src_path = os.path.dirname(__file__)
 pjt_home_path = os.path.join(src_path, os.pardir, os.pardir)
@@ -20,8 +22,6 @@ stream_log.setFormatter(formatter)
 logger.addHandler(stream_log)
 
 kst_timezone = pytz.timezone('Asia/Seoul')
-
-from src.services import tweet_scrapper_post  # noqa: E402
 
 
 def download_gcs_to_local(
@@ -74,21 +74,24 @@ def download_gcs_to_local(
 
     return 0
 
-def local_test():
-    file_name = 'rwang07_posts.json'
-    ret = download_gcs_to_local(file_name, date_str='20250711')
-    logger.info(f"ret => {ret}")
 
-def download_gcs_posts_json_to_local(target_user_list:list = [], target_date:str = '20000101'):
-    if not target_user_list:
-        target_user_list = tweet_scrapper_post.TARGET_USERNAMES
+# --- 수집 파일 이전 판 읽기 (doc/DEV_PLAN_TELEGRAM_POST_SUMMARY_20261213.md "이전 요약 이어 붙이기") ---
 
-    for target_user in target_user_list:
-        file_name = f"{target_user}_posts.json"
-        ret = download_gcs_to_local(file_name, date_str=target_date)
-        logger.info(f"ret => {ret}")
+def read_json_blob(bucket, blob_name: str):
+    """
+    GCS 객체 하나를 읽어 JSON 으로 풀어 돌려줍니다.
 
+    수집 단계에서 같은 파일의 이전 판(news_data/{일자}/telegram_{채널}_{일자}.json)을 읽어 요약을 이어 붙일 때 씁니다.
+    호출한 쪽은 GCS 오류가 나면 그 채널·일자를 실패로 처리해, 요약이 빠진 파일로 운영 파일을 덮어쓰지 않습니다.
+    google.cloud.storage 의 bucket.blob(name), blob.download_as_text() 만 쓰므로 테스트에서는 대역(tests/fake_gcs.py)을 넣습니다.
 
-if __name__ == '__main__':
-    # local_test()
-    download_gcs_posts_json_to_local(target_date='20250713')
+    :param bucket: google.cloud.storage.Bucket (또는 같은 모양의 대역)
+    :return: 풀어 낸 값. 객체가 없으면(그 일자의 첫 수집) None
+    :raises json.JSONDecodeError: 내용이 JSON 이 아닌 경우
+    :raises Exception: 그 밖의 GCS 오류 (인증, 권한, 네트워크 등. google.api_core.exceptions.Forbidden 등)
+    """
+    try:
+        text = bucket.blob(blob_name).download_as_text()
+    except NotFound:
+        return None
+    return json.loads(text)

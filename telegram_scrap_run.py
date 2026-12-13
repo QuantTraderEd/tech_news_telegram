@@ -7,10 +7,21 @@
     python telegram_scrap_run.py --recent-days 2        # UTC 오늘과 어제 (Cloud Run 정기 배치)
     python telegram_scrap_run.py --date 20261203 --no-upload-gcs
     python telegram_scrap_run.py --date 20261106 --channels aethersemiconductor --include-reposts
+    python telegram_scrap_run.py --date 20261203 --no-summary          # Gemini 요약 없이 (기존 요약은 이어 붙임)
 
 텔레그램에는 실행 한 번에 한 번 연결하고, 채널 정보는 채널마다 한 번 조회해 모든 일자에 씁니다.
 일자 파일은 그 일자의 글을 전부 다시 읽어 덮어씁니다. 실패한 채널·일자는 저장하지 않으므로 기존 파일이 남습니다.
 접속 설정(config.json 또는 환경 변수)은 src/telegram_session.py 를 참고하세요.
+
+긴 게시글 요약 (doc/DEV_PLAN_TELEGRAM_POST_SUMMARY_20261213.md)
+    - 수집 단계: 채널·일자 파일을 저장하기 전에 같은 파일의 이전 판을 읽어 id 와 text 가 같은 글의 요약을
+      옮겨 붙입니다. 이전 판은 GCS 업로드가 켜져 있으면 GCS, 꺼져 있으면 로컬 파일입니다.
+      이전 판을 GCS 에서 읽지 못하면 그 채널·일자는 실패입니다.
+    - 요약 단계: 텔레그램 연결을 끊은 뒤, URL 을 뺀 본문이 1,000자 이상인데 요약이 없는 글을 Gemini 로 세 줄 요약합니다.
+      실행당 420초(--summary-time-limit) 안에서만 하고, 요약이 생긴 파일만 다시 저장·업로드합니다.
+    - 모든 항목에 summary 키가 붙습니다. 요약이 없으면 null 이고, 다음 실행에서 다시 시도합니다.
+    - API 키: 환경 변수 GEMINI_API_KEY, 없으면 config.json 의 gemini_api_key (src/gemini_summarizer.py)
+    - 요약 결과는 종료 코드에 영향을 주지 않습니다. 배치 실행은 요약 중단·복구를 알립니다.
 
 배치 실행 (환경 변수 TELE_SESSION 에 세션 문자열이 있을 때, 즉 Cloud Run)
     - 수집 전에 GCS 잠금(batch_state/tech_news_telegram.lock)을 얻습니다. 다른 실행이 쥐고 있으면 수집하지 않고 0 으로 끝냅니다.
@@ -29,6 +40,7 @@ import socket
 import logging
 import argparse
 import datetime as dt
+import functools
 from dataclasses import field, dataclass
 
 from src import notifier
@@ -37,6 +49,16 @@ from src.tme_photo import fetch_photo_urls
 from src.album_merge import build_entries, group_messages, filter_groups_by_date
 from src.gcs_upload_json import upload_local_file_to_gcs
 from src.telegram_session import ENV_SESSION, TelegramSetupError, load_config, create_client, connect_client
+from src.gemini_summarizer import create_summarizer
+from src.telegram_post_summary import (
+    SUMMARY_RUN_TIME_LIMIT,
+    SummaryFile,
+    SummaryStats,
+    pending_entries,
+    summarize_pending,
+    carry_over_summaries,
+    load_previous_entries,
+)
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -139,6 +161,8 @@ class ItemResult:
     status: str
     posts: int = 0
     error: str = ''
+    path: str = ''                                     # 저장한 로컬 파일 (SAVED 일 때)
+    entries: list = field(default=None, repr=False)    # 저장한 항목 (SAVED 일 때). 요약 단계가 씁니다
 
 
 @dataclass
@@ -146,6 +170,7 @@ class RunResult:
     """실행 한 번의 수집 결과"""
     dates: list
     items: list = field(default_factory=list)
+    summary_stats: SummaryStats = None   # 요약 단계 집계. 요약 단계 전에 끝났으면 None
 
     def count(self, status: str) -> int:
         return sum(1 for item in self.items if item.status == status)
@@ -237,6 +262,22 @@ def output_path(channel_url: str, date_str: str) -> str:
     return os.path.join(OUTPUT_DIR, date_str, f"telegram_{channel_url}_{date_str}.json")
 
 
+def gcs_blob_name(channel_url: str, date_str: str) -> str:
+    """수집 파일의 GCS 객체 이름. upload_local_file_to_gcs 가 올리는 위치와 같습니다."""
+    return f"{GCS_BASE_PATH}/{date_str}/{os.path.basename(output_path(channel_url, date_str))}"
+
+
+@functools.cache
+def default_bucket():
+    """
+    수집 버킷. 이전 판을 GCS 에서 읽는 수동 실행(업로드 켬)에서 처음 쓸 때 만듭니다.
+    import 할 때나 --no-upload-gcs 실행에서는 만들지 않습니다. (기본 인증이 없는 곳에서는 만드는 순간 오류가 납니다)
+    만들지 못하면 예외를 올리고 저장하지 않으므로, 다음에 부를 때 다시 시도합니다.
+    """
+    from google.cloud import storage
+    return storage.Client().bucket(GCS_BUCKET_NAME)
+
+
 # --- 수집 ---
 
 def fetch_messages_by_date(client, channel, channel_url: str, target_date_str: str, collect_photo_urls: bool = True,
@@ -303,8 +344,14 @@ def save_to_json(data: list, filename: str) -> None:
 
 
 def collect_channel_date(client, channel, channel_url: str, date_str: str, *, upload_gcs: bool,
-                         collect_photo_urls: bool, include_reposts: bool) -> ItemResult:
-    """채널 하나의 일자 하나를 수집해 저장·업로드합니다. 오류는 실패 결과로 돌려주고 올리지 않습니다."""
+                         collect_photo_urls: bool, include_reposts: bool, bucket=None) -> ItemResult:
+    """
+    채널 하나의 일자 하나를 수집해 저장·업로드합니다. 오류는 실패 결과로 돌려주고 올리지 않습니다.
+
+    저장하기 전에 같은 파일의 이전 판을 읽어 요약을 이어 붙입니다.
+    업로드가 켜져 있으면 GCS(bucket, 없으면 default_bucket), 꺼져 있으면 로컬 파일이 이전 판입니다.
+    GCS 에서 읽지 못하면 실패로 처리해 운영 파일을 덮어쓰지 않습니다.
+    """
     try:
         entries = fetch_messages_by_date(client, channel, channel_url, date_str,
                                          collect_photo_urls=collect_photo_urls, include_reposts=include_reposts)
@@ -313,6 +360,17 @@ def collect_channel_date(client, channel, channel_url: str, date_str: str, *, up
             return ItemResult(channel_url, date_str, EMPTY)
 
         path = output_path(channel_url, date_str)
+        if upload_gcs:
+            try:
+                previous = load_previous_entries(bucket=bucket if bucket is not None else default_bucket(),
+                                                 blob_name=gcs_blob_name(channel_url, date_str))
+            except Exception as e:
+                raise RuntimeError(f"이전 판을 GCS 에서 읽지 못했습니다 ({type(e).__name__}: {e})") from e
+        else:
+            previous = load_previous_entries(path)
+        carried = carry_over_summaries(entries, previous)
+        if carried:
+            logger.info(f"♻️ 이전 판의 요약 {carried}건을 이어 붙였습니다.")
         save_to_json(entries, path)
         if upload_gcs:
             code = upload_local_file_to_gcs(local_file_path=path, bucket_name=GCS_BUCKET_NAME,
@@ -321,16 +379,19 @@ def collect_channel_date(client, channel, channel_url: str, date_str: str, *, up
                 raise RuntimeError(f"GCS 업로드에 실패했습니다 (반환 코드 {code}).")
         else:
             logger.info("ℹ️ GCS 업로드 옵션이 꺼져 있어 로컬 파일 저장 후 업로드를 건너뜁니다.")
-        return ItemResult(channel_url, date_str, SAVED, posts=len(entries))
+        return ItemResult(channel_url, date_str, SAVED, posts=len(entries), path=path, entries=entries)
     except Exception as e:
         logger.error(f"❌ {channel_url} 채널 {date_str} 일자 수집에 실패했습니다: {type(e).__name__}: {e}", exc_info=True)
         return ItemResult(channel_url, date_str, FAILED, error=f"{type(e).__name__}: {e}")
 
 
 def collect(client, channels: list, dates: list, *, upload_gcs: bool = True,
-            collect_photo_urls: bool = COLLECT_PHOTO_URLS_DEFAULT, include_reposts: bool = False) -> RunResult:
+            collect_photo_urls: bool = COLLECT_PHOTO_URLS_DEFAULT, include_reposts: bool = False,
+            bucket=None) -> RunResult:
     """
     연결된 클라이언트로 채널·일자별 수집을 수행합니다.
+
+    :param bucket: 이전 판을 읽을 GCS 버킷 (업로드가 켜져 있을 때). None 이면 처음 필요할 때 default_bucket 을 씁니다
 
     채널 정보는 채널마다 한 번 조회해 모든 일자에 씁니다. (채널 이름 조회 요청은 텔레그램이 횟수를 제한합니다)
     채널·일자 하나의 실패는 그것만 실패로 기록하고 나머지를 계속 수집합니다.
@@ -360,9 +421,67 @@ def collect(client, channels: list, dates: list, *, upload_gcs: bool = True,
             for date_str in channel_dates:
                 result.items.append(collect_channel_date(
                     client, channel, channel_url, date_str, upload_gcs=upload_gcs,
-                    collect_photo_urls=collect_photo_urls, include_reposts=include_reposts))
+                    collect_photo_urls=collect_photo_urls, include_reposts=include_reposts, bucket=bucket))
         logger.info(f"===== {channel_url} 채널 수집 종료 =====")
     return result
+
+
+# --- 요약 단계 ---
+
+def summary_files(result: RunResult) -> list:
+    """수집 단계에서 저장한 채널·일자 파일. 재게시분은 --include-reposts 로 받았어도 요약하지 않습니다."""
+    return [SummaryFile(item.channel, item.date, item.path, item.entries, REPOST_MAX_IDS.get(item.channel, 0))
+            for item in result.items if item.status == SAVED and item.entries is not None]
+
+
+def resave_summarized(files: list, *, upload_gcs: bool) -> None:
+    """
+    요약이 생긴 파일만 다시 저장하고 업로드합니다. 실패해도 로그만 남깁니다.
+    GCS 에는 수집 단계 판(기존 요약 포함)이 남고, 이번에 만든 요약만 다음 실행에서 다시 만들어집니다.
+    """
+    for file in files:
+        if not file.changed:
+            continue
+        try:
+            save_to_json(file.entries, file.path)
+            if upload_gcs:
+                code = upload_local_file_to_gcs(local_file_path=file.path, bucket_name=GCS_BUCKET_NAME,
+                                                gcs_base_path=GCS_BASE_PATH, date_str=file.date)
+                if code != 0:
+                    raise RuntimeError(f"GCS 업로드에 실패했습니다 (반환 코드 {code}).")
+        except Exception as e:
+            logger.error(f"❌ 요약을 붙인 {file.channel} {file.date} 파일을 다시 저장·업로드하지 못했습니다: "
+                         f"{type(e).__name__}: {e}", exc_info=True)
+
+
+def run_summary_phase(result: RunResult, *, enabled: bool = True, time_limit: float = SUMMARY_RUN_TIME_LIMIT,
+                      upload_gcs: bool = True) -> SummaryStats:
+    """
+    수집과 텔레그램 연결 종료 뒤의 요약 단계. 예외를 올리지 않고, 결과는 종료 코드에 영향을 주지 않습니다.
+
+    - enabled 가 False(--no-summary)면 Gemini 를 부르지 않습니다. 기존 요약은 수집 단계에서 이미 이어 붙였습니다.
+    - 요약할 글이 있을 때만 API 키를 읽어 요약기를 만듭니다. 키가 없으면 요약하지 않고 중단으로 셉니다.
+    """
+    try:
+        files = summary_files(result)
+        pending = pending_entries(files)
+        summarizer, stop_reason = None, ''
+        if not enabled:
+            logger.info("ℹ️ 요약 옵션이 꺼져 있어 Gemini 요약을 건너뜁니다. (기존 요약은 이어 붙였습니다)")
+        elif pending:
+            try:
+                summarizer = create_summarizer()
+            except Exception as e:
+                stop_reason = f"요약을 시작하지 못함: {e}"
+                logger.error(f"❌ {stop_reason}")
+            else:
+                logger.info(f"📝 요약 단계 시작: 요약할 글 {len(pending)}건 (시간 한도 {time_limit:.0f}초)")
+        stats = summarize_pending(files, summarizer, time_limit=time_limit, stop_reason=stop_reason)
+        resave_summarized(files, upload_gcs=upload_gcs)
+        return stats
+    except Exception as e:
+        logger.error(f"❌ 요약 단계에서 예상하지 못한 오류가 났습니다: {type(e).__name__}: {e}", exc_info=True)
+        return SummaryStats(stop_reason=f"요약 단계 오류: {type(e).__name__}: {e}")
 
 
 # --- 실행 ---
@@ -424,6 +543,19 @@ def parse_args(argv: list = None, raise_on_error: bool = False) -> argparse.Name
         default=False,
         help="[일회성] 채널별 수집 시작일과 재게시분 제외를 무시하고 재게시분까지 수집 (--channels 필수)"
     )
+    parser.add_argument(
+        "--summary",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="긴 게시글 Gemini 요약 여부 (--summary / --no-summary, 기본값: True). 꺼도 기존 요약은 이어 붙입니다"
+    )
+    parser.add_argument(
+        "--summary-time-limit",
+        type=float,
+        default=SUMMARY_RUN_TIME_LIMIT,
+        metavar="SECONDS",
+        help=f"실행당 요약 시간 한도 (초, 기본값: {SUMMARY_RUN_TIME_LIMIT:.0f})"
+    )
     return parser.parse_args(argv)
 
 
@@ -432,19 +564,26 @@ def _failed(message: str) -> RunOutcome:
     return RunOutcome(exit_code=1, error=message)
 
 
-def execute(args: argparse.Namespace) -> RunOutcome:
-    """인자를 검사하고 텔레그램에 한 번 연결해 수집합니다."""
+def execute(args: argparse.Namespace, bucket=None) -> RunOutcome:
+    """
+    인자를 검사하고 텔레그램에 한 번 연결해 수집한 뒤, 연결을 끊고 요약 단계를 돌립니다.
+
+    :param bucket: 이전 판을 읽을 GCS 버킷 (배치 실행은 잠금에 쓰는 버킷을 넘깁니다). None 이면 필요할 때 만듭니다
+    """
     try:
         # 인자 우선순위: --date/-d -> 위치 인자 -> UTC 오늘
         dates = resolve_target_dates(args.date or args.positional_date, args.recent_days)
         channels = resolve_channels(args.channels)
         if args.include_reposts and not args.channels:
             raise UsageError("--include-reposts 는 --channels 로 채널을 지정해야 사용할 수 있습니다.")
+        if args.summary_time_limit < 0:
+            raise UsageError(f"--summary-time-limit 은 0 이상이어야 합니다: {args.summary_time_limit}")
     except UsageError as e:
         return _failed(f"실행 인자 오류: {e}")
 
     logger.info(f"📅 대상 수집 일자: {', '.join(dates)} (GCS 업로드: {'활성화' if args.upload_gcs else '비활성화'}, "
-                f"사진 주소 수집: {'활성화' if args.photo_urls else '비활성화'})")
+                f"사진 주소 수집: {'활성화' if args.photo_urls else '비활성화'}, "
+                f"Gemini 요약: {'활성화' if args.summary else '비활성화'})")
     if args.channels:
         logger.info(f"📌 지정 채널만 수집: {channels}")
     if args.include_reposts:
@@ -468,11 +607,16 @@ def execute(args: argparse.Namespace) -> RunOutcome:
             return RunOutcome(exit_code=1, error=f"텔레그램에 연결하지 못했습니다: {type(e).__name__}: {e}")
 
         result = collect(client, channels, dates, upload_gcs=args.upload_gcs,
-                         collect_photo_urls=args.photo_urls, include_reposts=args.include_reposts)
+                         collect_photo_urls=args.photo_urls, include_reposts=args.include_reposts, bucket=bucket)
     finally:
         client.disconnect()
 
+    # 요약 단계: 텔레그램 연결을 끊은 뒤에 돌립니다. 결과는 종료 코드에 영향을 주지 않습니다.
+    result.summary_stats = run_summary_phase(result, enabled=args.summary, time_limit=args.summary_time_limit,
+                                             upload_gcs=args.upload_gcs)
+
     logger.info(result.summary())
+    logger.info(result.summary_stats.line())
     for item in result.failures:
         logger.error(f"❌ 실패: {item.channel} {item.date} - {item.error}")
     return RunOutcome(exit_code=0 if result.ok else 1, result=result)
@@ -500,14 +644,14 @@ def batch_run_id(env) -> tuple:
     return run_id, attempt
 
 
-def execute_batch(argv: list = None) -> RunOutcome:
+def execute_batch(argv: list = None, bucket=None) -> RunOutcome:
     """배치 실행의 수집 부분. 인자 오류와 예상하지 못한 오류도 실패 결과로 돌려줍니다. (알림을 만들기 위해)"""
     try:
         args = parse_args(argv, raise_on_error=True)
     except UsageError as e:
         return _failed(f"실행 인자 오류: {e}")
     try:
-        return execute(args)
+        return execute(args, bucket=bucket)
     except Exception as e:
         logger.error(f"❌ 예상하지 못한 오류로 수집을 마치지 못했습니다: {type(e).__name__}: {e}", exc_info=True)
         return RunOutcome(exit_code=1, error=f"예상하지 못한 오류: {type(e).__name__}: {e}")
@@ -547,7 +691,7 @@ def run_batch(argv: list = None, *, env=None, bucket=None, send=None, clock=noti
         return 0
 
     try:
-        outcome = execute_batch(argv)
+        outcome = execute_batch(argv, bucket=bucket)
         report = notifier.RunReport(run_id=run_id, attempt=attempt, started_at=started_at,
                                     ok=outcome.exit_code == 0, result=outcome.result, error=outcome.error)
         notifier.finish_batch_run(notifier.BatchStateStore(bucket, STATE_BLOB_NAME), report,
