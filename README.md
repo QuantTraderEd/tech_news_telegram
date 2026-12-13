@@ -32,7 +32,7 @@ Cloud Run 작업으로 하루 4회(평일은 5회) 자동 실행하며, 수집�
   "media_type": "web link",
   "message_ids": [9109],
   "photo_urls": [],
-  "summary": "- 첫째 요점\n- 둘째 요점\n- 셋째 요점"
+  "summary": "* 첫째 요점\n* 둘째 요점\n* 셋째 요점"
 }
 ```
 

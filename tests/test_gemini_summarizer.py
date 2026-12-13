@@ -107,7 +107,7 @@ def test_ok_response_becomes_three_bullet_lines():
     result = summarizer.summarize(LONG_TEXT)
 
     assert result.status is SummaryStatus.OK and result.ok
-    assert result.summary == '- 첫째 요점\n- 둘째 요점\n- 셋째 요점'
+    assert result.summary == '* 첫째 요점\n* 둘째 요점\n* 셋째 요점'
     assert result.attempts == 1 and result.elapsed == 2.0
     assert result.reason == ''
 
@@ -115,40 +115,40 @@ def test_ok_response_becomes_three_bullet_lines():
 def test_parse_summary_cleans_bullets_spaces_and_extra_items():
     text = json.dumps(['  - 첫째\n요점 ', '• 둘째 요점', '', '2) 셋째 요점', '* 넷째 요점'], ensure_ascii=False)
 
-    assert gs.parse_summary(text) == '- 첫째 요점\n- 둘째 요점\n- 셋째 요점'
+    assert gs.parse_summary(text) == '* 첫째 요점\n* 둘째 요점\n* 셋째 요점'
 
 
 def test_parse_summary_keeps_leading_numbers_that_are_not_bullets():
     text = json.dumps(['2026년 설비투자 확대', '3.5% 상승 전망', '-3.2% 하락', '1. HBM 증설'], ensure_ascii=False)
 
-    assert gs.parse_summary(text) == '- 2026년 설비투자 확대\n- 3.5% 상승 전망\n- -3.2% 하락'
-    assert gs.parse_summary(json.dumps(['1. 가', '2) 나', '-다'], ensure_ascii=False)) == '- 가\n- 나\n- 다'
+    assert gs.parse_summary(text) == '* 2026년 설비투자 확대\n* 3.5% 상승 전망\n* -3.2% 하락'
+    assert gs.parse_summary(json.dumps(['1. 가', '2) 나', '-다'], ensure_ascii=False)) == '* 가\n* 나\n* 다'
 
 
 def test_parse_summary_restores_percent_and_minus_symbols_when_source_uses_symbols():
     source = '매출 +44% 증가, 2년 수익률 -7%, 마진 3%p 개선'
     text = json.dumps(['매출 44퍼센트 증가', '2년 마이너스 7퍼센트 전망', '마진 3 퍼센트포인트 개선'], ensure_ascii=False)
 
-    assert gs.parse_summary(text, source) == '- 매출 44% 증가\n- 2년 -7% 전망\n- 마진 3%p 개선'
+    assert gs.parse_summary(text, source) == '* 매출 44% 증가\n* 2년 -7% 전망\n* 마진 3%p 개선'
 
 
 def test_parse_summary_keeps_words_when_source_uses_them_or_no_source():
     text = json.dumps(['매출 44퍼센트 증가', '수익률 마이너스 7% 전망', '마이너스 성장 우려'], ensure_ascii=False)
-    expected = '- 매출 44퍼센트 증가\n- 수익률 마이너스 7% 전망\n- 마이너스 성장 우려'
+    expected = '* 매출 44퍼센트 증가\n* 수익률 마이너스 7% 전망\n* 마이너스 성장 우려'
 
     assert gs.parse_summary(text, '매출이 44퍼센트 늘고 수익률은 마이너스 7%') == expected
     assert gs.parse_summary(text) == expected
     # 숫자가 붙지 않은 낱말은 원문에 없어도 바꾸지 않습니다
-    assert gs.parse_summary(text, '수익률 -7%')[-len('- 마이너스 성장 우려'):] == '- 마이너스 성장 우려'
+    assert gs.parse_summary(text, '수익률 -7%')[-len('* 마이너스 성장 우려'):] == '* 마이너스 성장 우려'
 
 
 def test_parse_summary_restores_ai_when_source_writes_ai():
     text = json.dumps(['인공지능 도구 사용 확대', '인공지능 기반 추천 이동', '결제 생태계 변화'], ensure_ascii=False)
 
-    assert gs.parse_summary(text, '구매자의 44%가 AI 도구 사용') == '- AI 도구 사용 확대\n- AI 기반 추천 이동\n- 결제 생태계 변화'
+    assert gs.parse_summary(text, '구매자의 44%가 AI 도구 사용') == '* AI 도구 사용 확대\n* AI 기반 추천 이동\n* 결제 생태계 변화'
     # 원문이 "인공지능" 이라고 썼거나 "AI" 가 없으면 그대로 둡니다
-    assert gs.parse_summary(text, '인공지능(AI) 도구 사용').startswith('- 인공지능 도구')
-    assert gs.parse_summary(text, '머신러닝 도구 사용').startswith('- 인공지능 도구')
+    assert gs.parse_summary(text, '인공지능(AI) 도구 사용').startswith('* 인공지능 도구')
+    assert gs.parse_summary(text, '머신러닝 도구 사용').startswith('* 인공지능 도구')
 
 
 def test_restore_ai_adjusts_particles_and_skips_unknown_endings():
@@ -168,7 +168,7 @@ def test_summarize_restores_percent_symbol_from_post_text():
 
     result = summarizer.summarize('2026년 EPS +332% 급증 후 2027년 +50% 추가 성장 전망. ' * 30)
 
-    assert result.summary == '- EPS 332% 급증\n- 2027년 50% 추가 성장\n- 목표치 상향'
+    assert result.summary == '* EPS 332% 급증\n* 2027년 50% 추가 성장\n* 목표치 상향'
 
 
 @pytest.mark.parametrize('text', [
