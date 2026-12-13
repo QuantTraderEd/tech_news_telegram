@@ -10,7 +10,11 @@ Mattermost 서버는 평일 낮에만 켜져 있어서 알림을 바로 보내�
 - 복구: 실패한 실행 뒤의 첫 성공
 - 비정상 종료: 이전 실행이 잠금을 남기고 끝남 (시간 초과나 강제 종료)
 - 실행 공백: 지난 실행 이후 10시간 넘게 실행이 없었음
+- 요약 중단: 긴 게시글 요약이 중단(API 키 없음, 인증 오류, 한도 소진 등)됨. 중단이 이어지는 동안 다시 알리지 않습니다
+- 요약 복구: 요약이 중단된 뒤 처음으로 요약을 하나 이상 만듦
 성공한 실행은 알리지 않습니다.
+요약 상태는 상태 파일의 summary_state 에 둡니다. 이 키가 없는 기존 상태 파일은 정상으로 봅니다.
+(doc/DEV_PLAN_TELEGRAM_POST_SUMMARY_20261213.md "실행 결과와 알림")
 
 상태 파일은 잠금을 쥔 실행만 씁니다. 웹훅 주소(MATTERMOST_WEBHOOK_URL)는 비밀 값이므로 로그와 알림에 남기지 않습니다.
 알림을 보내지 못해도 수집 결과와 종료 코드는 바뀌지 않습니다.
@@ -50,6 +54,10 @@ TITLE = '텔레그램 수집'
 FAILURE = 'failure'
 SUCCESS = 'success'
 
+# 요약 상태 (상태 파일의 summary_state.status)
+SUMMARY_OK = 'ok'
+SUMMARY_STOPPED = 'stopped'
+
 
 def utcnow() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
@@ -77,7 +85,8 @@ class RunReport:
     started_at: dt.datetime
     ok: bool
     attempt: int = 0      # 같은 실행의 재시도 번호 (0 = 첫 시도)
-    result: object = None  # telegram_scrap_run.RunResult (items, failures, posts). 수집을 시작하지 못했으면 None
+    result: object = None  # telegram_scrap_run.RunResult (items, failures, posts, summary_stats).
+    #                        수집을 시작하지 못했으면 None
     error: str = ''        # 수집을 시작하지 못한 이유
 
     def failure_signature(self) -> list:
@@ -157,6 +166,23 @@ def gap_text(report: RunReport, last_started: dt.datetime) -> str:
                       _run_line(report)])
 
 
+def summary_stopped_text(report: RunReport, stats) -> str:
+    return '\n'.join([f"#### 🛑 {TITLE} 요약 중단 ({kst(report.started_at)})",
+                      f"- 사유: {_clean(stats.stop_reason)}",
+                      f"- 요약하지 못한 글 {stats.deferred}건은 요약 없이(null) 저장했고 "
+                      f"다음 실행에서 다시 시도합니다. 수집은 영향을 받지 않습니다.",
+                      "- 중단이 이어지는 동안에는 다시 알리지 않습니다.",
+                      _run_line(report)])
+
+
+def summary_recovered_text(report: RunReport, stats, previous: dict) -> str:
+    since = parse_time((previous or {}).get('since'))
+    since_text = f"{kst(since)}부터 " if since else ""
+    return '\n'.join([f"#### ✅ {TITLE} 요약 복구 ({kst(report.started_at)})",
+                      f"- {since_text}중단됐던 요약이 다시 됩니다. 이번 실행에서 {stats.summarized}건을 요약했습니다.",
+                      _run_line(report)])
+
+
 # --- 상태와 알림 목록 ---
 
 def empty_state() -> dict:
@@ -165,6 +191,32 @@ def empty_state() -> dict:
 
 def _notice(kind: str, text: str, now: dt.datetime) -> dict:
     return {'id': uuid.uuid4().hex[:12], 'kind': kind, 'created_at': now.isoformat(), 'text': text}
+
+
+def _summary_notices(state: dict, report: RunReport, now: dt.datetime) -> list:
+    """
+    요약 상태가 바뀌면 알림을 만들고 상태 파일의 summary_state 를 고칩니다.
+
+    - 이번 실행이 중단으로 끝났고 지난 상태가 정상이면 '요약 중단'. 중단이 이어지면 알리지 않습니다.
+    - 지난 상태가 중단이고 이번 실행에서 요약을 하나 이상 만들었으면 '요약 복구'.
+    - 요약 단계 전에 끝났거나(summary_stats 없음), 요약할 글이 없어 Gemini 를 부르지 않은 실행은 상태를 바꾸지 않습니다.
+    """
+    stats = getattr(report.result, 'summary_stats', None)
+    if stats is None:
+        return []
+    previous = state.get('summary_state')
+    was_stopped = isinstance(previous, dict) and previous.get('status') == SUMMARY_STOPPED
+    if stats.stopped:
+        if was_stopped:
+            logger.info("ℹ️ 요약 중단이 이어지고 있어 요약 중단 알림을 다시 만들지 않습니다.")
+            return []
+        state['summary_state'] = {'status': SUMMARY_STOPPED, 'since': report.started_at.isoformat(),
+                                  'reason': stats.stop_reason}
+        return [_notice('summary_stopped', summary_stopped_text(report, stats), now)]
+    if stats.summarized and was_stopped:
+        state['summary_state'] = {'status': SUMMARY_OK, 'since': report.started_at.isoformat()}
+        return [_notice('summary_recovered', summary_recovered_text(report, stats, previous), now)]
+    return []
 
 
 def record_run(state: dict, report: RunReport, taken_over=None, now: dt.datetime = None) -> list:
@@ -200,6 +252,8 @@ def record_run(state: dict, report: RunReport, taken_over=None, now: dt.datetime
             notices.append(_notice(FAILURE, failure_text(report), now))
     elif last.get('result') == FAILURE:
         notices.append(_notice('recovery', recovery_text(report), now))
+
+    notices.extend(_summary_notices(state, report, now))
 
     state['last_run'] = {
         'run_id': report.run_id,

@@ -16,6 +16,7 @@ site.addsitedir(pjt_home_path)
 from src import notifier  # noqa: E402
 from fake_gcs import FakeBucket  # noqa: E402
 from src.run_lock import LockInfo  # noqa: E402
+from src.telegram_post_summary import SummaryStats  # noqa: E402
 
 # 단위테스트 실행 커멘드 (GCS·Mattermost 접속 없음, 웹훅은 로컬 HTTP 서버로 확인)
 # pytest -vs tests/test_notifier.py
@@ -361,3 +362,105 @@ def test_make_sender_uses_env(webhook_server):
     notifier.make_sender({'MATTERMOST_WEBHOOK_URL': hook_url(webhook_server)})('hello')
 
     assert json.loads(webhook_server.requests[0]['body']) == {'text': 'hello'}
+
+
+# --- 요약 중단·복구 알림 ---
+
+def summary_report(stats, started_at=NOW, ok=True, run_id='exec-2'):
+    report = ok_report(run_id=run_id, started_at=started_at) if ok else failed_report(run_id=run_id,
+                                                                                     started_at=started_at)
+    report.result.summary_stats = stats
+    return report
+
+
+def stopped_stats(reason='인증 오류 (403 PERMISSION_DENIED)'):
+    return SummaryStats(targets=3, deferred=3, calls=1, stop_reason=reason)
+
+
+def summarized_stats(count=2):
+    return SummaryStats(targets=count, summarized=count, calls=count)
+
+
+def hours_later(hours):
+    return NOW + dt.timedelta(hours=hours)
+
+
+def test_summary_stop_is_notified_once_until_recovery():
+    state = notifier.empty_state()
+
+    first = notifier.record_run(state, summary_report(stopped_stats()), now=NOW)
+    again = notifier.record_run(state, summary_report(stopped_stats('일일 한도 소진'), started_at=hours_later(5)),
+                                now=hours_later(5))
+    idle = notifier.record_run(state, summary_report(SummaryStats(targets=1, deferred=0, reused=1),
+                                                     started_at=hours_later(9)), now=hours_later(9))
+    recovered = notifier.record_run(state, summary_report(summarized_stats(), started_at=hours_later(14)),
+                                    now=hours_later(14))
+
+    assert kinds(first) == ['summary_stopped']
+    assert again == [] and idle == []   # 중단이 이어지거나 Gemini 를 부르지 않은 실행은 알리지 않음
+    assert kinds(recovered) == ['summary_recovered']
+    assert state['summary_state']['status'] == 'ok'
+
+
+def test_summary_stop_text():
+    text = notifier.summary_stopped_text(summary_report(stopped_stats()), stopped_stats())
+
+    assert text == ('#### 🛑 텔레그램 수집 요약 중단 (2026-12-09 08:00 KST)\n'
+                    '- 사유: 인증 오류 (403 PERMISSION_DENIED)\n'
+                    '- 요약하지 못한 글 3건은 요약 없이(null) 저장했고 '
+                    '다음 실행에서 다시 시도합니다. 수집은 영향을 받지 않습니다.\n'
+                    '- 중단이 이어지는 동안에는 다시 알리지 않습니다.\n'
+                    '- 실행: `exec-2`')
+
+
+def test_summary_recovered_text_says_since_when():
+    state = notifier.empty_state()
+    notifier.record_run(state, summary_report(stopped_stats()), now=NOW)
+
+    notices = notifier.record_run(state, summary_report(summarized_stats(4), started_at=hours_later(5)),
+                                  now=hours_later(5))
+
+    assert notices[0]['text'] == ('#### ✅ 텔레그램 수집 요약 복구 (2026-12-09 13:00 KST)\n'
+                                  '- 2026-12-09 08:00 KST부터 중단됐던 요약이 다시 됩니다. '
+                                  '이번 실행에서 4건을 요약했습니다.\n'
+                                  '- 실행: `exec-2`')
+
+
+@pytest.mark.parametrize('summary_state', [None, 'stopped', {'status': 'unknown'}, ['x']])
+def test_missing_or_unknown_summary_state_is_treated_as_ok(summary_state):
+    state = notifier.empty_state()
+    if summary_state is not None:
+        state['summary_state'] = summary_state
+
+    assert notifier.record_run(state, summary_report(summarized_stats()), now=NOW) == []
+    assert kinds(notifier.record_run(state, summary_report(stopped_stats(), started_at=hours_later(1)),
+                                     now=hours_later(1))) == ['summary_stopped']
+
+
+def test_run_without_summary_phase_keeps_summary_state():
+    state = notifier.empty_state()
+    notifier.record_run(state, summary_report(stopped_stats()), now=NOW)
+    before = dict(state['summary_state'])
+
+    report = notifier.RunReport(run_id='exec-3', started_at=hours_later(1), ok=False,
+                                error='텔레그램에 연결하지 못했습니다')
+    notices = notifier.record_run(state, report, now=hours_later(1))
+
+    assert kinds(notices) == ['failure']
+    assert state['summary_state'] == before
+
+
+def test_collection_failure_and_summary_stop_are_both_notified():
+    notices = notifier.record_run(notifier.empty_state(), summary_report(stopped_stats(), ok=False), now=NOW)
+
+    assert kinds(notices) == ['failure', 'summary_stopped']
+
+
+def test_summary_state_is_saved_in_state_file(bucket, store):
+    notifier.finish_batch_run(store, summary_report(stopped_stats()), send=None, clock=lambda: NOW)
+
+    saved = saved_state(bucket)
+    assert saved['summary_state'] == {'status': 'stopped', 'since': NOW.isoformat(),
+                                      'reason': '인증 오류 (403 PERMISSION_DENIED)'}
+    assert kinds(saved['pending']) == ['summary_stopped']
+    assert store.load()['summary_state']['status'] == 'stopped'

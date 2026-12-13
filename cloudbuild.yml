@@ -83,6 +83,8 @@ steps:
 
   # 4. Cloud Run 작업 배포 (없으면 만들고, 있으면 고칩니다). latest 가 아닌 이번 빌드의 불변 태그로 배포합니다.
   #    비밀은 Secret Manager 의 최신 버전을 실행할 때마다 읽습니다. 비밀 값을 바꾸면 재배포 없이 다음 실행부터 반영됩니다.
+  #    GEMINI_API_KEY 는 긴 게시글 요약용입니다(doc/DEV_PLAN_TELEGRAM_POST_SUMMARY_20261213.md "설정과 비밀").
+  #    배포 전에 실행 계정에 비밀 gemini-api-key 의 읽기 권한(roles/secretmanager.secretAccessor)을 줘야 합니다.
   - id: Deploy
     name: gcr.io/cloud-builders/gcloud
     entrypoint: bash
@@ -102,7 +104,7 @@ steps:
           --task-timeout=15m \
           --cpu=1 \
           --memory=512Mi \
-          --set-secrets=TELE_API_ID=telegram-api-id:latest,TELE_API_HASH=telegram-api-hash:latest,TELE_SESSION=telegram-session:latest,MATTERMOST_WEBHOOK_URL=mattermost-webhook-url:latest
+          --set-secrets=TELE_API_ID=telegram-api-id:latest,TELE_API_HASH=telegram-api-hash:latest,TELE_SESSION=telegram-session:latest,MATTERMOST_WEBHOOK_URL=mattermost-webhook-url:latest,GEMINI_API_KEY=gemini-api-key:latest
 
 # images 는 모든 단계가 끝난 뒤의 푸시·다이제스트 기록용 고정 목록입니다. 셸에서 정하는 불변 태그는 넣을 수 없고,
 # $SHORT_SHA 는 수동 제출 때 빈 값이 되므로 항상 유효한 latest 만 둡니다. (불변 태그와 같은 다이제스트)
