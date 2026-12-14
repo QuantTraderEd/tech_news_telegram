@@ -135,7 +135,7 @@ python telegram_scrap_run.py --date 20261106 --channels aethersemiconductor --in
 
 ## 긴 게시글 요약
 
-URL을 지우고 연속 공백을 한 칸으로 줄인 본문이 1,000자 이상인 글을 Gemini(`gemini-3.5-flash-lite`)로 한국어 세 줄 요약해 `summary`에 넣는다. `aethersemiconductor` 재게시분(`REPOST_MAX_IDS` 이하 ID)은 요약하지 않는다.
+URL을 지우고 연속 공백을 한 칸으로 줄인 본문이 700자 이상인 글을 Gemini(`gemini-3.5-flash-lite`)로 한국어 세 줄 요약해 `summary`에 넣는다. `aethersemiconductor` 재게시분(`REPOST_MAX_IDS` 이하 ID)은 요약하지 않는다.
 
 - **이어 붙이기**: 파일을 덮어쓰기 전에 같은 파일의 이전 판을 읽어, `id`와 `text`가 같은 글의 요약을 옮긴다. GCS 업로드가 켜져 있으면 GCS의 이전 판을, 꺼져 있으면 로컬 파일을 읽는다. 그래서 같은 글을 실행마다 다시 요약하지 않고, 글이 수정되면 다시 요약한다. GCS에서 이전 판을 읽지 못하면 그 채널·일자는 실패로 처리하고 저장하지 않는다.
 - **요약 단계**: 모든 수집이 끝나고 텔레그램 연결을 끊은 뒤, 요약이 없는 대상 글을 최근 일자, 최신 글부터 실행당 420초 안에서 요약한다. 다 못 한 글은 `null`로 남겨 다음 실행에서 요약한다.
