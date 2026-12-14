@@ -700,7 +700,7 @@ SUMMARY = '* 첫째 요점\n* 둘째 요점\n* 셋째 요점'
 
 
 def long_entry(entry_id, tag='', **extra):
-    """URL 을 뺀 본문이 1,000자 이상인 요약 대상 항목"""
+    """URL 을 뺀 본문이 요약 기준(700자) 이상인 요약 대상 항목"""
     entry = {'id': entry_id, 'date': '2026-12-08T01:00:00+00:00', 'text': tag + '가' * 1000}
     entry.update(extra)
     return entry
