@@ -152,6 +152,21 @@ python -m src.telegram_post_summary data/2026092*/telegram_*.json --dry-run     
 
 출력 폴더에 같은 이름의 파일이 있으면 그 파일을, 없으면 입력 파일 자신을 이전 판으로 보고 요약을 이어 붙인다. `--summary-time-limit`으로 시간 한도를 바꿀 수 있다.
 
+### 과거 수집분 요약 보완
+
+배치는 오늘·어제 파일만 다시 쓰므로, 그 전 일자 파일의 요약은 보완 도구로 붙인다. GCS 접근 권한(기본 인증)과 Gemini 키가 있는 곳(GCP VM)에서 실행한다.
+
+```bash
+python -m src.summary_backfill --dry-run          # 일자별 요약 대상과 예상 호출 수만 (Gemini 안 부름, GCS에 안 씀)
+python -m src.summary_backfill                    # UTC 그저께부터 거꾸로 20일
+python -m src.summary_backfill --date 20261201    # 한 일자만 (UTC 그저께 이전만 가능)
+```
+
+- 요약 대상인데 요약이 없는 글만 요약하고 `summary` 말고는 바꾸지 않는다. 요약이 생긴 파일만 올린다.
+- 읽은 세대일 때만 덮어쓴다. 그사이 다른 곳에서 다시 쓴 파일은 올리지 않는다.
+- 올리기 전 원본과 올릴 판을 `data/summary_backfill/{UTC 실행 시각}/before/`, `after/`에 쓴다(`--backup-dir`로 바꿈).
+- 실행 전체 시간 한도는 `--time-limit`(기본 3600초)이다. 중단이나 시간 한도로 남은 글은 다시 실행하면 이어서 요약한다.
+
 ## Cloud Run 배치
 
 | 항목 | 내용 |
