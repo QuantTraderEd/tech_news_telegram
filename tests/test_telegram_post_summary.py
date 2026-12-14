@@ -78,11 +78,12 @@ def test_content_length_ignores_urls_and_collapses_spaces():
     assert tps.content_length(None) == 0 and tps.content_length(123) == 0
 
 
-def test_target_needs_1000_chars_without_urls():
-    assert tps.is_summary_target(make_entry(1, long_text(length=1000)))
-    assert not tps.is_summary_target(make_entry(1, long_text(length=999)))
+def test_target_needs_700_chars_without_urls():
+    assert tps.SUMMARY_MIN_CHARS == 700
+    assert tps.is_summary_target(make_entry(1, long_text(length=700)))
+    assert not tps.is_summary_target(make_entry(1, long_text(length=699)))
     # URL 때문에 길어 보이는 글은 대상이 아닙니다.
-    assert not tps.is_summary_target(make_entry(1, long_text(length=990) + ' https://example.com/' + 'a' * 100))
+    assert not tps.is_summary_target(make_entry(1, long_text(length=690) + ' https://example.com/' + 'a' * 100))
     assert not tps.is_summary_target(make_entry(1, None))
     assert not tps.is_summary_target({'id': 1})
 

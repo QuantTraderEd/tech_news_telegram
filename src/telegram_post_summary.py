@@ -43,7 +43,7 @@ if not logger.handlers:
     logger.addHandler(stream_log)
 
 SUMMARY_KEY = 'summary'
-SUMMARY_MIN_CHARS = 1000          # URL 을 뺀 본문이 이 글자 수 이상이면 요약합니다 (결정 사항 1)
+SUMMARY_MIN_CHARS = 700           # URL 을 뺀 본문이 이 글자 수 이상이면 요약합니다 (결정 사항 1, 2026-12-14 1,000자에서 낮춤)
 SUMMARY_RUN_TIME_LIMIT = 420.0    # 실행당 요약 시간 한도(초): 요약 단계 전체에 쓰는 시간
 
 _URL = re.compile(r'https?://\S+')
