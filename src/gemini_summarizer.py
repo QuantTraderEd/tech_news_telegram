@@ -352,6 +352,7 @@ def request_config(timeout_ms: int) -> types.GenerateContentConfig:
     - retry_options(attempts=1): SDK 자체 재시도를 끕니다. 요청별 설정이 클라이언트 설정보다 우선합니다.
     - automatic_continuation=False: 응답이 CONTINUATION 으로 끝나도 SDK 가 후속 요청을 보내지 않게 합니다.
       후속 요청마다 응답 대기 시간이 새로 적용되어 호출당 시간 한도를 넘길 수 있기 때문입니다.
+    - cache_control(mode=OFF): 요청별 암시적 컨텍스트 캐시 쓰기를 끕니다.
     - 응답은 문자열 3개짜리 JSON 배열로 받습니다.
     """
     return types.GenerateContentConfig(
@@ -360,6 +361,7 @@ def request_config(timeout_ms: int) -> types.GenerateContentConfig:
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
         automatic_continuation=False,
+        cache_control=types.RequestCacheControl(mode=types.RequestCacheControlMode.OFF),
         response_mime_type='application/json',
         response_json_schema=RESPONSE_JSON_SCHEMA,
     )

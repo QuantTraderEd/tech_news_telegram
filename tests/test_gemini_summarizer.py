@@ -7,7 +7,7 @@ import subprocess
 
 import httpx2
 import pytest
-from google.genai import errors
+from google.genai import types, errors
 
 src_path = os.path.dirname(__file__)
 pjt_home_path = os.path.join(src_path, os.pardir)
@@ -393,6 +393,7 @@ def test_request_uses_model_prompt_and_json_schema_without_sdk_retry():
     assert '그 수치가 가리키는 대상·기간과 함께' in call['contents']
     assert config.http_options.retry_options.attempts == 1
     assert config.automatic_continuation is False
+    assert config.cache_control == types.RequestCacheControl(mode=types.RequestCacheControlMode.OFF)
     assert config.response_mime_type == 'application/json'
     assert config.response_json_schema == {'type': 'array', 'items': {'type': 'string'}, 'minItems': 3, 'maxItems': 3}
 
