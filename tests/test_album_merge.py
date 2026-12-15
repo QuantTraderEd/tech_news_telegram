@@ -4,6 +4,7 @@ import datetime as dt
 from types import SimpleNamespace
 
 import pytest
+from telethon.tl import types as tl
 
 src_path = os.path.dirname(__file__)
 pjt_home_path = os.path.join(src_path, os.pardir)
@@ -21,7 +22,7 @@ CHANNEL = 'aethersemiconductor'
 
 
 def make_message(msg_id, *, date='2026-12-03T23:35:43', text='', views=100, forwards=1,
-                 grouped_id=None, kind=None, action=None):
+                 grouped_id=None, kind=None, action=None, rich_message=None):
     """
     Telethon 메시지 대역. kind 는 'photo', 'video', 'document', 'web link', 'other media', None 중 하나.
     Telethon 처럼 링크 미리보기 메시지는 photo 도 채워질 수 있어, web_preview 와 photo 를 함께 둡니다.
@@ -47,7 +48,30 @@ def make_message(msg_id, *, date='2026-12-03T23:35:43', text='', views=100, forw
         photo=flags.get('photo'),
         video=flags.get('video'),
         document=flags.get('document'),
+        rich_message=rich_message,
     )
+
+
+def make_rich(*paragraphs, photos=0, documents=0):
+    """장문 글(rich_message). 실제 Telethon 타입으로, 문단마다 사진 블록을 하나씩 뒤에 둡니다."""
+    blocks = []
+    for i, paragraph in enumerate(paragraphs):
+        blocks.append(tl.PageBlockParagraph(text=tl.TextPlain(text=paragraph)))
+        if i < photos:
+            blocks.append(tl.PageBlockPhoto(photo_id=i, caption=tl.PageCaption(text=tl.TextEmpty(),
+                                                                               credit=tl.TextEmpty())))
+    return tl.RichMessage(
+        blocks=blocks,
+        photos=[tl.Photo(id=i, access_hash=0, file_reference=b'', date=None, sizes=[], dc_id=5) for i in range(photos)],
+        documents=[tl.Document(id=i, access_hash=0, file_reference=b'', date=None, mime_type='video/mp4', size=1,
+                               dc_id=5, attributes=[]) for i in range(documents)],
+    )
+
+
+def rich_post_27704():
+    """2026-12-14 aethersemiconductor 27704 (장문 글, 사진 4장. message·media 가 비어 있음, 본문은 줄임)"""
+    return make_message(27704, date='2026-12-14T11:28:12', text='', views=2489, forwards=43,
+                        rich_message=make_rich('JP모건) 앤트로픽 커버리지 개시\n', '\n\n비중확대 의견입니다.', photos=4))
 
 
 def album_27423():
@@ -91,6 +115,19 @@ def test_classify_media_other_media_without_webpage():
     message.media = SimpleNamespace(poll=object())  # 예: MessageMediaPoll
 
     assert album_merge.classify_media(message) == (True, 'other media')
+
+
+@pytest.mark.parametrize('photos, documents, expected', [
+    (4, 0, (True, 'photo')),
+    (0, 1, (True, 'document')),
+    (0, 0, (False, None)),
+])
+def test_classify_media_rich_message_by_its_photos_and_documents(photos, documents, expected):
+    """장문 글은 media 가 비어 있고 사진이 rich_message 에 들어 있습니다. (실제 사례: aethersemiconductor 27704)"""
+    message = make_message(27704, rich_message=make_rich('본문', photos=photos, documents=documents))
+
+    assert message.media is None
+    assert album_merge.classify_media(message) == expected
 
 
 # --- group_messages ---
@@ -147,6 +184,14 @@ def test_photo_message_ids_only_photos():
              make_message(3, kind='photo'), make_message(4, kind='web link')]
 
     assert album_merge.photo_message_ids(group) == [1, 3]
+
+
+def test_photo_message_ids_excludes_rich_message_photos():
+    """장문 글의 사진은 t.me 공개 페이지에 나오지 않아 주소를 얻을 수 없으므로 사진 주소 수집 대상에서 뺍니다."""
+    group = [rich_post_27704()]
+
+    assert album_merge.classify_media(group[0]) == (True, 'photo')
+    assert album_merge.photo_message_ids(group) == []
 
 
 # --- build_entry ---
@@ -253,6 +298,37 @@ def test_build_entry_copies_photo_urls():
     assert entry['photo_urls'] == ['u']
 
 
+def test_build_entry_rich_message_27704():
+    entry = album_merge.build_entry([rich_post_27704()], CHANNEL)
+
+    assert entry == {
+        'id': 27704,
+        'date': '2026-12-14T11:28:12+00:00',
+        'text': 'JP모건) 앤트로픽 커버리지 개시\n\n비중확대 의견입니다.',
+        'views': 2489,
+        'forwards': 43,
+        'url': 'https://t.me/aethersemiconductor/27704',
+        'has_media': True,
+        'media_type': 'photo',
+        'message_ids': [27704],
+        'photo_urls': [],
+    }
+
+
+def test_build_entry_rich_message_text_is_used_instead_of_message():
+    """장문 글의 내용 전체는 rich_message 에 있습니다. message 에도 글이 있으면 rich_message 쪽을 씁니다.
+    (실제 글 145건은 모두 message 가 비어 있었습니다)"""
+    message = make_message(1, text='미리보기 글', rich_message=make_rich('전체 본문'))
+
+    assert album_merge.build_entry([message], CHANNEL)['text'] == '전체 본문'
+
+
+def test_build_entry_rich_message_without_text_falls_back_to_message():
+    message = make_message(1, text='본문', rich_message=make_rich())
+
+    assert album_merge.build_entry([message], CHANNEL)['text'] == '본문'
+
+
 # --- build_entries ---
 
 def test_build_entries_fetches_only_photo_groups():
@@ -297,3 +373,15 @@ def test_build_entries_without_fetcher_keeps_photo_urls_empty():
     assert entries[0]['photo_urls'] == []
     assert entries[0]['message_ids'] == [27423, 27424, 27425, 27426, 27427, 27428]
     assert stats == {'photo_posts': 1, 'photo_url_missing': 0}
+
+
+def test_build_entries_does_not_fetch_photo_urls_for_rich_message():
+    calls = []
+    groups = album_merge.group_messages([rich_post_27704()])
+
+    entries, stats = album_merge.build_entries(groups, CHANNEL, lambda *args: calls.append(args) or ['u'])
+
+    assert calls == []
+    assert entries[0]['photo_urls'] == []
+    assert entries[0]['text'].startswith('JP모건)')
+    assert stats == {'photo_posts': 0, 'photo_url_missing': 0}
