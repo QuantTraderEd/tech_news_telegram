@@ -8,6 +8,7 @@
 병합 규칙 (doc/DEV_PLAN_ALBUM_MERGE_PHOTO_URLS_20261206.md)
 - id, date, url, has_media, media_type: 묶음에서 가장 작은 ID 메시지의 값
 - text: 본문이 있는 메시지의 본문을 ID 순으로 빈 줄을 두고 잇는다 (없으면 빈 문자열)
+  장문 글(rich_message)은 블록을 풀어 본문으로 쓴다 (src/rich_message.py)
 - views, forwards: 묶음 안의 최댓값 (모두 None 이면 None)
 - message_ids: 합쳐진 메시지 ID 전체 (오름차순)
 - photo_urls: 사진 이미지 주소 (메시지 ID 순, 없으면 빈 리스트)
@@ -15,6 +16,8 @@
 Telethon 에 의존하지 않고 속성(getattr)만 읽으므로, 테스트에서는 단순한 대역 객체를 쓸 수 있습니다.
 """
 import datetime as dt
+
+from src.rich_message import rich_message_text
 
 TEXT_SEPARATOR = "\n\n"
 
@@ -25,8 +28,16 @@ def classify_media(message) -> tuple:
 
     :return: (has_media, media_type). media_type 은 'web link', 'photo', 'video', 'document',
              'other media' 중 하나이며, 미디어가 없으면 (False, None).
+
+    장문 글(rich_message)은 media 가 비어 있고 사진·파일이 rich_message 안에 있으므로, 사진이 있으면 'photo',
+    사진 없이 파일만 있으면 'document' 로 분류합니다.
     """
     if not getattr(message, 'media', None):
+        rich = getattr(message, 'rich_message', None)
+        if rich is not None and getattr(rich, 'photos', None):
+            return True, 'photo'
+        if rich is not None and getattr(rich, 'documents', None):
+            return True, 'document'
         return False, None
     # 1. 가장 먼저 웹페이지 링크(미리보기)인지 확인
     #    미리보기 내용이 비어 있어도(WebPageEmpty·WebPagePending, 예: growth_semi/1630) 링크 미리보기
@@ -81,8 +92,24 @@ def filter_groups_by_date(groups, target_date: dt.date) -> list:
 
 
 def photo_message_ids(group) -> list:
-    """묶음 안에서 사진이 든 메시지의 ID 목록 (오름차순)을 돌려줍니다."""
-    return [message.id for message in group if classify_media(message)[1] == 'photo']
+    """
+    묶음 안에서 사진이 든 메시지의 ID 목록 (오름차순)을 돌려줍니다. 사진 주소 수집(t.me 공개 페이지) 대상입니다.
+
+    장문 글(rich_message)의 사진은 공개 페이지에 나오지 않아 주소를 얻을 수 없으므로 넣지 않습니다.
+    """
+    return [message.id for message in group
+            if classify_media(message)[1] == 'photo' and getattr(message, 'rich_message', None) is None]
+
+
+def message_text(message) -> str:
+    """
+    메시지의 본문. 장문 글이면 rich_message 의 블록을 푼 글을, 아니면 message 를 돌려줍니다.
+
+    장문 글의 내용 전체는 rich_message 에 있으므로, 거기서 글이 나오면 message 보다 우선합니다.
+    (2026-12-15 확인: 장문 글 145건은 모두 message 가 비어 있었음)
+    """
+    text = rich_message_text(getattr(message, 'rich_message', None))
+    return text if text.strip() else (message.message or "")
 
 
 def _max_or_none(values):
@@ -101,7 +128,7 @@ def build_entry(group, channel_url: str, photo_urls: list = None) -> dict:
     """
     first = group[0]
     has_media, media_type = classify_media(first)
-    texts = [message.message for message in group if message.message and message.message.strip()]
+    texts = [text for text in (message_text(message) for message in group) if text.strip()]
 
     return {
         'id': first.id,

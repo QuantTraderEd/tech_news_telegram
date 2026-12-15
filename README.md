@@ -39,14 +39,24 @@ Cloud Run 작업으로 하루 4회(평일은 5회) 자동 실행하며, 수집�
 | 필드 | 내용 |
 | --- | --- |
 | `id`, `date`, `url` | 앨범이면 가장 작은 ID 메시지의 값 |
-| `text` | 본문이 있는 메시지의 본문을 ID 순으로 빈 줄을 두고 이은 값 |
+| `text` | 본문이 있는 메시지의 본문을 ID 순으로 빈 줄을 두고 이은 값. 장문 글은 블록을 푼 값(아래 참고) |
 | `views`, `forwards` | 앨범 안의 최댓값 |
-| `media_type` | `web link`, `photo`, `video`, `document`, `other media` 중 하나. 미디어가 없으면 `null` |
+| `media_type` | `web link`, `photo`, `video`, `document`, `other media` 중 하나. 미디어가 없으면 `null`. 장문 글은 사진이 있으면 `photo` |
 | `message_ids` | 합쳐진 메시지 ID 전체(오름차순) |
 | `photo_urls` | 사진 이미지 주소. 지금은 수집을 꺼 두어 항상 빈 리스트 |
 | `summary` | 긴 글의 한국어 세 줄 요약(`- `로 시작하는 세 줄을 줄바꿈으로 이은 문자열). 요약이 없으면 `null`(기준 미만, 재게시분, 아직 요약하지 못함). 모든 항목에 있다. 요약 기능 전에 만든 파일에는 키가 없다 |
 
 형식을 바꿀 때는 후속 소비자인 `tech_news_search`도 함께 확인한다.
+
+### 장문 글(rich_message)
+
+텔레그램의 새 장문 글 형식으로 올린 글은 메시지의 본문(`message`)과 미디어(`media`)가 비어 있고, 내용 전체가 `rich_message`에 제목·문단·목록·표·사진 블록으로 들어 있다. t.me 웹 페이지도 이 형식을 보여 주지 못해 "Please open Telegram to view this post"만 나온다(예: `aethersemiconductor/27704`). 수집기는 블록을 위에서부터 풀어 `text`로 쓴다(`src/rich_message.py`).
+
+- 블록 사이는 빈 줄 하나로 띄우고, 글자 꾸밈과 숨은 링크 주소는 버린다.
+- 목록은 항목마다 `- ` 또는 `1. `을 붙인 한 줄, 표는 칸을 ` | `로 이은 한 줄이다. 사진은 설명이 있을 때만 그 글을 남긴다.
+- 사진은 공개 페이지에 나오지 않아 사진 주소 수집 대상에서 빠진다.
+
+2026-12-15 이전 수집분에서는 이런 글이 본문과 미디어가 모두 빈 항목(`text: ""`, `has_media: false`)으로 저장됐다. 다시 수집해야 채워진다.
 
 ## 설치
 
@@ -193,6 +203,7 @@ scripts/create_session.sh  배치 전용 세션 문자열 생성 (일회성)
 src/
   telegram_session.py      접속 설정 읽기, 클라이언트 생성·연결
   album_merge.py           앨범 병합과 미디어 분류
+  rich_message.py          장문 글(rich_message) 블록을 본문으로 풀기
   tme_photo.py             공개 임베드 페이지(t.me)에서 사진 주소 수집
   gcs_upload_json.py       GCS 업로드
   gcs_download_json.py     GCS 다운로드, 수집 파일 이전 판 읽기
